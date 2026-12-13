@@ -8,8 +8,10 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 from assist_model import setup_assist_model
 from assist_dataset import format_input
 
-def generate(model, idx, max_new_tokens, context_size, temperature=0.0, top_k=None, eos_id=None):
+def generate(model, idx, max_new_tokens, context_size, temperature=0.0, top_k=None, eos_id=None, cancel_check=None):
     for _ in range(max_new_tokens):
+        if cancel_check is not None and cancel_check():
+            break
         idx_cond = idx[:, -context_size:]
         with torch.no_grad():
             logits = model(idx_cond)
@@ -49,7 +51,7 @@ def text_to_token_ids(text, tokenizer):
     encoded_tensor = torch.tensor(encoded).unsqueeze(0)
     return encoded_tensor
 
-def get_response(model, instruction, input_text, tokenizer, device, config):
+def get_response(model, instruction, input_text, tokenizer, device, config, cancel_check=None):
     model.eval()
     
     entry = {
@@ -69,7 +71,8 @@ def get_response(model, instruction, input_text, tokenizer, device, config):
         context_size=config["context_length"],
         eos_id=50256,
         temperature=0.2,    # Low temperature reduces off-topic drift on 355M
-        top_k=20
+        top_k=20,
+        cancel_check=cancel_check
     )
     
     generated_text = token_ids_to_text(token_ids, tokenizer)

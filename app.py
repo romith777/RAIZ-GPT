@@ -4,6 +4,7 @@ import sys
 import copy
 import queue
 import ctypes
+import calendar
 import secrets
 import threading
 from datetime import datetime, timezone
@@ -27,7 +28,12 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 app = Flask(__name__)
-CORS(app) # Allow cross-origin requests from Node.js or React
+CORS(
+    app,
+    resources={r"/*": {"origins": "*"}},
+    allow_headers=["Content-Type", "Authorization", "ngrok-skip-browser-warning"],
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+)
 
 SECRET_PATH = os.path.join(BASE_DIR, ".raiz_secret")
 EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -124,6 +130,7 @@ PLAN_CONCURRENCY_LIMITS = {
 MAX_MODEL_SLOTS = 3
 _active_lock = threading.Lock()
 _active_user_generations = {}
+_active_request_events = {}
 
 
 def _get_available_ram_gb():
@@ -218,14 +225,38 @@ def init_model():
     print(f"--- Model API Ready (Pool slots: {MAX_MODEL_SLOTS}) ---")
 
 VALID_PLANS = ("standard", "plus", "max")
+VALID_BILLING_CYCLES = ("monthly", "yearly")
+
+
+def _compute_plan_ends_at(start_dt, billing_cycle):
+    if billing_cycle == "yearly":
+        year = start_dt.year + 1
+        month = start_dt.month
+    else:
+        month = start_dt.month + 1
+        year = start_dt.year
+        if month > 12:
+            month = 1
+            year += 1
+    day = min(start_dt.day, calendar.monthrange(year, month)[1])
+    return start_dt.replace(year=year, month=month, day=day).isoformat()
 
 
 def serialize_user(user_doc):
+    plan = (user_doc.get("plan") or "standard").lower()
+    billing_cycle = user_doc.get("billing_cycle")
+    plan_ends_at = user_doc.get("plan_ends_at")
+    if plan == "standard":
+        billing_cycle = None
+        plan_ends_at = None
     return {
         "id": str(user_doc["_id"]),
         "name": user_doc["name"],
         "email": user_doc["email"],
-        "plan": user_doc.get("plan", "standard"),
+        "plan": plan,
+        "billingCycle": billing_cycle,
+        "planEndsAt": plan_ends_at,
+        "planUpdatedAt": user_doc.get("plan_updated_at"),
     }
 
 
@@ -282,7 +313,15 @@ def signup():
     token = create_token(user_id, email)
     return jsonify({
         "token": token,
-        "user": {"id": user_id, "name": name, "email": email, "plan": plan}
+        "user": {
+            "id": user_id,
+            "name": name,
+            "email": email,
+            "plan": plan,
+            "billingCycle": None,
+            "planEndsAt": None,
+            "planUpdatedAt": None,
+        }
     }), 201
 
 
@@ -343,11 +382,29 @@ def update_plan():
     if plan not in VALID_PLANS:
         return jsonify({"error": "Invalid plan. Choose standard, plus, or max."}), 400
 
+    now = datetime.now(timezone.utc)
+    if plan == "standard":
+        billing_cycle = None
+        plan_ends_at = None
+    else:
+        raw_billing = data.get('billingCycle') or data.get('billing') or 'monthly'
+        billing_cycle = str(raw_billing).strip().lower()
+        if billing_cycle not in VALID_BILLING_CYCLES:
+            return jsonify({"error": "Invalid billing cycle. Choose monthly or yearly."}), 400
+        plan_ends_at = _compute_plan_ends_at(now, billing_cycle)
+
     try:
         users_col = get_users_collection()
         users_col.update_one(
             {"_id": obj_id},
-            {"$set": {"plan": plan, "plan_updated_at": datetime.now(timezone.utc).isoformat()}}
+            {
+                "$set": {
+                    "plan": plan,
+                    "billing_cycle": billing_cycle,
+                    "plan_ends_at": plan_ends_at,
+                    "plan_updated_at": now.isoformat(),
+                }
+            }
         )
         user = users_col.find_one({"_id": obj_id}, {"password_hash": 0})
     except (PyMongoError, RuntimeError) as exc:
@@ -521,6 +578,40 @@ def update_chat(chat_id):
     return jsonify({"chat": serialize_chat_full(doc)})
 
 
+@app.route('/chats/<chat_id>', methods=['PATCH'])
+def rename_chat(chat_id):
+    user_obj_id, err_response = get_authenticated_object_id()
+    if err_response:
+        return err_response
+
+    try:
+        chat_obj_id = ObjectId(chat_id)
+    except InvalidId:
+        return jsonify({"error": "Invalid chat ID."}), 400
+
+    data = request.get_json(silent=True) or {}
+    raw_title = " ".join(str(data.get("title") or "").split()).strip()
+    if not raw_title:
+        return jsonify({"error": "Chat title cannot be empty."}), 400
+
+    clean_title = raw_title[:80]
+
+    try:
+        chats_col = get_chats_collection()
+        res = chats_col.update_one(
+            {"_id": chat_obj_id, "user_id": str(user_obj_id)},
+            {"$set": {"title": clean_title}}
+        )
+        if res.matched_count == 0:
+            return jsonify({"error": "Chat not found."}), 404
+        doc = chats_col.find_one({"_id": chat_obj_id, "user_id": str(user_obj_id)}, {"nodes": 0})
+    except (PyMongoError, RuntimeError) as exc:
+        print(f"MongoDB rename chat error: {exc}")
+        return jsonify({"error": "Database connection unavailable."}), 503
+
+    return jsonify({"chat": serialize_chat_summary(doc)})
+
+
 @app.route('/chats/<chat_id>', methods=['DELETE'])
 def delete_chat(chat_id):
     user_obj_id, err_response = get_authenticated_object_id()
@@ -564,6 +655,29 @@ def _resolve_chat_actor():
     return f"guest:{request.remote_addr or 'local'}", "standard"
 
 
+@app.route('/chat/cancel', methods=['POST'])
+def cancel_chat():
+    data = request.get_json(silent=True) or {}
+    request_id = data.get('requestId')
+    cancel_all = bool(data.get('all'))
+    user_key, _ = _resolve_chat_actor()
+
+    cancelled_count = 0
+    with _active_lock:
+        if cancel_all:
+            for req_info in _active_request_events.values():
+                if req_info["user_key"] == user_key:
+                    req_info["event"].set()
+                    cancelled_count += 1
+        elif request_id and request_id in _active_request_events:
+            req_info = _active_request_events[request_id]
+            if req_info["user_key"] == user_key:
+                req_info["event"].set()
+                cancelled_count += 1
+
+    return jsonify({"cancelled": cancelled_count})
+
+
 @app.route('/chat', methods=['POST'])
 def chat():
     global model, model_pool, tokenizer, device, config
@@ -574,24 +688,34 @@ def chat():
         
     instruction = data.get('instruction', '')
     input_text = data.get('input', '')
+    request_id = data.get('requestId') or secrets.token_hex(8)
 
     user_key, user_plan = _resolve_chat_actor()
     limit = PLAN_CONCURRENCY_LIMITS.get(user_plan, 1)
+    cancel_event = threading.Event()
 
     with _active_lock:
         active_count = _active_user_generations.get(user_key, 0)
         if active_count >= limit:
-            return jsonify({
-                "error": (
+            if user_plan == "max":
+                err_msg = (
+                    f"All {limit} parallel model instances are busy on your Max plan. "
+                    "Please wait a moment for one to finish or stop an active chat."
+                )
+            else:
+                err_msg = (
                     f"Model is busy in another chat ({active_count}/{limit} active on "
                     f"{user_plan.capitalize()} plan). Upgrade to Max to run up to "
                     f"{PLAN_CONCURRENCY_LIMITS['max']} chats simultaneously."
-                ),
+                )
+            return jsonify({
+                "error": err_msg,
                 "code": "CONCURRENCY_LIMIT_REACHED",
                 "plan": user_plan,
                 "limit": limit,
             }), 429
         _active_user_generations[user_key] = active_count + 1
+        _active_request_events[request_id] = {"event": cancel_event, "user_key": user_key}
 
     slot_id = None
     worker_model = None
@@ -601,7 +725,17 @@ def chat():
         else:
             worker_model = model
 
-        response = get_response(worker_model, instruction, input_text, tokenizer, device, config)
+        response = get_response(
+            worker_model,
+            instruction,
+            input_text,
+            tokenizer,
+            device,
+            config,
+            cancel_check=cancel_event.is_set,
+        )
+        if cancel_event.is_set():
+            return jsonify({"cancelled": True, "response": ""})
         return jsonify({"response": response, "workerSlot": slot_id})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -609,11 +743,20 @@ def chat():
         if model_pool is not None and slot_id is not None:
             model_pool.release(slot_id, worker_model)
         with _active_lock:
+            _active_request_events.pop(request_id, None)
             remaining = _active_user_generations.get(user_key, 1) - 1
             if remaining <= 0:
                 _active_user_generations.pop(user_key, None)
             else:
                 _active_user_generations[user_key] = remaining
+
+
+@app.route('/health', methods=['GET'])
+def health_check():
+    return jsonify({
+        "status": "ok",
+        "modelReady": model is not None,
+    })
 
 
 if __name__ == '__main__':
