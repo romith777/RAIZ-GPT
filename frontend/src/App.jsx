@@ -1,22 +1,85 @@
 import { useState, useRef, useEffect } from 'react';
 import axios from 'axios';
-import { Send, Plus, MessageSquare, Sun, Moon, User, Bot, Copy, Edit2, Check, ChevronLeft, ChevronRight, Square } from 'lucide-react';
+import { Send, Plus, MessageSquare, Sun, Moon, User, Bot, Copy, Edit2, Check, ChevronLeft, ChevronRight, Square, Mic, LogOut, Sparkles, Settings, ChevronsUpDown, Trash2 } from 'lucide-react';
 import './index.css';
 import LogoBlack from './assets/RAIZ_W.png';
 import LogoWhite from './assets/RAIZ_B.png';
+import AuthPage from './AuthPage';
+import PlansPage from './PlansPage';
+import SettingsPage from './SettingsPage';
+
+const KNOWN_ROUTES = ['/', '/login', '/signup', '/plans', '/settings'];
+
+function resolveRoute(pathname) {
+  return KNOWN_ROUTES.includes(pathname) ? pathname : '/';
+}
+
+function getStoredUser() {
+  try {
+    const raw = localStorage.getItem('raiz_user');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function getInitials(name) {
+  if (!name) return 'U';
+  const parts = name.trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function formatPlanLabel(plan) {
+  const clean = (plan || 'standard').toLowerCase();
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
+function generateChatTitle(promptText) {
+  const words = (promptText || '').trim().match(/[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*/g);
+  if (!words || words.length === 0) return 'New chat';
+  return words.slice(0, 3).join(' ');
+}
+
+function formatDuration(ms) {
+  const totalSeconds = ms / 1000;
+  if (totalSeconds < 60) return `${totalSeconds.toFixed(1)}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = Math.floor(totalSeconds % 60);
+  if (minutes < 60) return `${minutes}m ${seconds}s`;
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  return `${hours}h ${remainingMinutes}m`;
+}
 
 function App() {
   const [theme, setTheme] = useState('dark');
+  const [route, setRoute] = useState(() => resolveRoute(window.location.pathname));
+  const [user, setUser] = useState(getStoredUser);
+  const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const profileMenuRef = useRef(null);
   
-  // Tree Structure: { id: { id, role, content, parentId, childrenIds, timeTaken } }
+  // Persistent Chats & Tree Structure: { id: { id, role, content, parentId, childrenIds, timeTaken } }
+  const [chats, setChats] = useState([]);
+  const [activeChatId, setActiveChatId] = useState(null);
+  const [guestChatTitle, setGuestChatTitle] = useState('');
   const [nodes, setNodes] = useState({});
   const [activeLeafId, setActiveLeafId] = useState(null);
+
+  const nodesRef = useRef({});
+  const activeChatIdRef = useRef(null);
+  activeChatIdRef.current = activeChatId;
+  const chatTreesRef = useRef({});
   
   const [input, setInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
+  const [activeGenerations, setActiveGenerations] = useState({});
+  const activeGenerationsRef = useRef({});
+  const [chatStatuses, setChatStatuses] = useState({});
   const [reloadingNodeId, setReloadingNodeId] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
+  const [isListening, setIsListening] = useState(false);
+  const [speechError, setSpeechError] = useState('');
   
   // Inline Editing
   const [editingNodeId, setEditingNodeId] = useState(null);
@@ -24,12 +87,322 @@ function App() {
   
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
-  const abortControllerRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const shouldListenRef = useRef(false);
+  const committedTextRef = useRef('');
+  const latestInterimRef = useRef('');
+  const restartTimerRef = useRef(null);
 
-  const handleCancel = () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
+  const SpeechRecognitionAPI = typeof window !== 'undefined'
+    ? (window.SpeechRecognition || window.webkitSpeechRecognition)
+    : null;
+
+  const joinSpeechText = (base, addition) => {
+    const cleanAdd = addition.trim();
+    if (!cleanAdd) return base;
+    if (!base.trim()) return cleanAdd;
+    return `${base.trimEnd()} ${cleanAdd}`;
+  };
+
+  const stopListening = () => {
+    shouldListenRef.current = false;
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (recognitionRef.current) {
+      recognitionRef.current.onresult = null;
+      recognitionRef.current.onend = null;
+      recognitionRef.current.onerror = null;
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore if already stopped
+      }
+      recognitionRef.current = null;
+    }
+    latestInterimRef.current = '';
+    setIsListening(false);
+  };
+
+  const startRecognitionSession = () => {
+    if (!SpeechRecognitionAPI || !shouldListenRef.current) return;
+
+    const recognition = new SpeechRecognitionAPI();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = navigator.language || 'en-US';
+
+    recognition.onresult = (event) => {
+      let interimTranscript = '';
+
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const transcript = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          committedTextRef.current = joinSpeechText(committedTextRef.current, transcript);
+        } else {
+          interimTranscript += transcript;
+        }
+      }
+
+      latestInterimRef.current = interimTranscript;
+      const combined = joinSpeechText(committedTextRef.current, interimTranscript);
+      setInput(combined);
+    };
+
+    recognition.onerror = (event) => {
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        setSpeechError('Microphone access denied. Please allow mic permission in your browser.');
+        stopListening();
+      } else if (event.error === 'audio-capture') {
+        setSpeechError('No microphone detected.');
+        stopListening();
+      } else if (event.error !== 'aborted' && event.error !== 'no-speech') {
+        setSpeechError(`Voice input error: ${event.error}`);
+      }
+    };
+
+    recognition.onend = () => {
+      recognitionRef.current = null;
+
+      if (latestInterimRef.current.trim()) {
+        committedTextRef.current = joinSpeechText(committedTextRef.current, latestInterimRef.current);
+        latestInterimRef.current = '';
+        setInput(committedTextRef.current);
+      }
+
+      if (shouldListenRef.current) {
+        restartTimerRef.current = setTimeout(() => {
+          if (shouldListenRef.current) {
+            startRecognitionSession();
+          }
+        }, 100);
+      } else {
+        setIsListening(false);
+        inputRef.current?.focus();
+      }
+    };
+
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      stopListening();
+      setSpeechError('Could not start microphone. Please try again.');
+    }
+  };
+
+  const toggleListening = () => {
+    if (!SpeechRecognitionAPI) {
+      setSpeechError('Voice input is not supported in this browser. Try Chrome, Edge, or Safari.');
+      return;
+    }
+
+    if (isListening || shouldListenRef.current) {
+      stopListening();
+      return;
+    }
+
+    setSpeechError('');
+    committedTextRef.current = input.trim();
+    latestInterimRef.current = '';
+    shouldListenRef.current = true;
+    setIsListening(true);
+    startRecognitionSession();
+  };
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setIsProfileMenuOpen(false);
+      setRoute(resolveRoute(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (!isProfileMenuOpen) return;
+
+    const handleOutside = (e) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target)) {
+        setIsProfileMenuOpen(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') {
+        setIsProfileMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [isProfileMenuOpen]);
+
+  const getAuthHeaders = () => {
+    const token = localStorage.getItem('raiz_token');
+    if (!token) return null;
+    return {
+      Authorization: `Bearer ${token}`,
+      'ngrok-skip-browser-warning': '69420'
+    };
+  };
+
+  const fetchUserChats = async () => {
+    const headers = getAuthHeaders();
+    if (!headers) {
+      setChats([]);
+      return;
+    }
+
+    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    try {
+      const res = await axios.get(`${apiUrl}/chats`, { headers });
+      if (Array.isArray(res.data?.chats)) {
+        setChats(res.data.chats);
+      }
+    } catch (err) {
+      console.error('Error loading chats:', err);
+    }
+  };
+
+  useEffect(() => {
+    const token = localStorage.getItem('raiz_token');
+    if (!token) return;
+
+    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    axios
+      .get(`${apiUrl}/auth/me`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'ngrok-skip-browser-warning': '69420'
+        }
+      })
+      .then((res) => {
+        if (res.data?.user) {
+          setUser(res.data.user);
+          localStorage.setItem('raiz_user', JSON.stringify(res.data.user));
+          fetchUserChats();
+        }
+      })
+      .catch((err) => {
+        if (err.response?.status === 401 || err.response?.status === 404) {
+          localStorage.removeItem('raiz_token');
+          localStorage.removeItem('raiz_user');
+          setUser(null);
+          setChats([]);
+        }
+      });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopListening();
+    };
+  }, []);
+
+  const navigate = (nextPath) => {
+    setIsProfileMenuOpen(false);
+    if (isListening || shouldListenRef.current) {
+      stopListening();
+    }
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setRoute(nextPath);
+  };
+
+  const handleUserUpdated = (updatedUser) => {
+    localStorage.setItem('raiz_user', JSON.stringify(updatedUser));
+    setUser(updatedUser);
+  };
+
+  const abortAllGenerations = () => {
+    Object.values(activeGenerationsRef.current).forEach((entry) => {
+      try {
+        entry.abortController?.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    });
+    activeGenerationsRef.current = {};
+    setActiveGenerations({});
+  };
+
+  const setChatStatus = (chatKey, status) => {
+    setChatStatuses((prev) => {
+      if (!status) {
+        if (!prev[chatKey]) return prev;
+        const next = { ...prev };
+        delete next[chatKey];
+        return next;
+      }
+      return { ...prev, [chatKey]: status };
+    });
+  };
+
+  const handleAuthSuccess = (token, userData) => {
+    abortAllGenerations();
+    setChatStatuses({});
+    chatTreesRef.current = {};
+    localStorage.setItem('raiz_token', token);
+    handleUserUpdated(userData);
+    setActiveChatId(null);
+    activeChatIdRef.current = null;
+    nodesRef.current = {};
+    setNodes({});
+    setActiveLeafId(null);
+    setGuestChatTitle('');
+    fetchUserChats();
+    navigate('/');
+  };
+
+  const handleLogout = () => {
+    setIsProfileMenuOpen(false);
+    abortAllGenerations();
+    setChatStatuses({});
+    chatTreesRef.current = {};
+    localStorage.removeItem('raiz_token');
+    localStorage.removeItem('raiz_user');
+    setUser(null);
+    setChats([]);
+    setActiveChatId(null);
+    activeChatIdRef.current = null;
+    nodesRef.current = {};
+    setNodes({});
+    setActiveLeafId(null);
+    setGuestChatTitle('');
+    if (route === '/settings' || route === '/plans') {
+      navigate('/');
+    }
+  };
+
+  const currentChatKey = activeChatId || (user ? '__new__' : '__guest__');
+  const maxConcurrentChats = (user?.plan || 'standard').toLowerCase() === 'max' ? 3 : 1;
+  const activeGenKeys = Object.keys(activeGenerations);
+  const isCurrentChatGenerating = Boolean(activeGenerations[currentChatKey]);
+  const isBlockedByOtherChat = !isCurrentChatGenerating && activeGenKeys.length >= maxConcurrentChats;
+  const firstActiveChatKey = activeGenKeys.find((k) => k !== currentChatKey) || null;
+
+  const setChatGenerating = (chatKey, entry) => {
+    const next = { ...activeGenerationsRef.current };
+    if (entry) {
+      next[chatKey] = entry;
+    } else {
+      delete next[chatKey];
+    }
+    activeGenerationsRef.current = next;
+    setActiveGenerations(next);
+  };
+
+  const handleCancel = (chatKey = currentChatKey) => {
+    const entry = activeGenerationsRef.current[chatKey];
+    if (entry?.abortController) {
+      entry.abortController.abort();
     }
   };
 
@@ -57,7 +430,7 @@ function App() {
 
   useEffect(() => {
     scrollToBottom();
-  }, [activeLeafId, isLoading, nodes]);
+  }, [activeLeafId, isCurrentChatGenerating, nodes]);
 
   const getDeepestLeafId = (nodeId) => {
     let current = nodes[nodeId];
@@ -65,6 +438,35 @@ function App() {
       current = nodes[current.childrenIds[current.childrenIds.length - 1]];
     }
     return current ? current.id : null;
+  };
+
+  const persistChatUpdate = async (chatId, payload) => {
+    const headers = getAuthHeaders();
+    if (!headers || !chatId) return null;
+
+    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    try {
+      const res = await axios.put(`${apiUrl}/chats/${chatId}`, payload, { headers });
+      if (res.data?.chat) {
+        const updated = res.data.chat;
+        setChats((prev) => {
+          const filtered = prev.filter((c) => c.id !== updated.id);
+          return [
+            {
+              id: updated.id,
+              title: updated.title,
+              created_at: updated.created_at,
+              updated_at: updated.updated_at
+            },
+            ...filtered
+          ];
+        });
+        return updated;
+      }
+    } catch (err) {
+      console.error('Error saving chat:', err);
+    }
+    return null;
   };
 
   const handleNav = (nodeId, direction) => {
@@ -88,13 +490,21 @@ function App() {
     
     if (newIndex !== currentIndex) {
       const targetSiblingId = siblings[newIndex];
-      setActiveLeafId(getDeepestLeafId(targetSiblingId));
+      const nextLeaf = getDeepestLeafId(targetSiblingId);
+      setActiveLeafId(nextLeaf);
+      if (activeChatIdRef.current) {
+        persistChatUpdate(activeChatIdRef.current, { activeLeafId: nextLeaf });
+      }
     }
   };
 
   const handleSend = async (overrideText = null, overrideParentId = activeLeafId) => {
+    if (isListening) {
+      stopListening();
+    }
     const textToSend = overrideText !== null ? overrideText : input.trim();
     if (!textToSend) return;
+    if (isCurrentChatGenerating || isBlockedByOtherChat) return;
     
     if (overrideText === null) {
       setInput('');
@@ -109,45 +519,95 @@ function App() {
       childrenIds: []
     };
 
-    setNodes(prev => {
-      const nextNodes = { ...prev, [userMsgId]: newUserNode };
-      if (overrideParentId && nextNodes[overrideParentId]) {
-        nextNodes[overrideParentId] = {
-          ...nextNodes[overrideParentId],
-          childrenIds: [...nextNodes[overrideParentId].childrenIds, userMsgId]
-        };
-      }
-      return nextNodes;
-    });
-    
-    setActiveLeafId(userMsgId);
-    setIsLoading(true);
-    
-    const startTime = Date.now();
+    const nextNodesAfterUser = { ...nodesRef.current, [userMsgId]: newUserNode };
+    if (overrideParentId && nextNodesAfterUser[overrideParentId]) {
+      nextNodesAfterUser[overrideParentId] = {
+        ...nextNodesAfterUser[overrideParentId],
+        childrenIds: [...nextNodesAfterUser[overrideParentId].childrenIds, userMsgId]
+      };
+    }
 
-    const formatTime = (ms) => {
-      const totalSeconds = ms / 1000;
-      if (totalSeconds < 60) return `${totalSeconds.toFixed(1)}s`;
-      const minutes = Math.floor(totalSeconds / 60);
-      const seconds = Math.floor(totalSeconds % 60);
-      if (minutes < 60) return `${minutes}m ${seconds}s`;
-      const hours = Math.floor(minutes / 60);
-      const remainingMinutes = minutes % 60;
-      return `${hours}h ${remainingMinutes}m`;
+    nodesRef.current = nextNodesAfterUser;
+    setNodes(nextNodesAfterUser);
+    setActiveLeafId(userMsgId);
+
+    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    const headers = getAuthHeaders();
+    const isBrandNewChat = !activeChatIdRef.current;
+    const chatTitle = isBrandNewChat ? generateChatTitle(textToSend) : null;
+
+    if (isBrandNewChat && !headers) {
+      setGuestChatTitle(chatTitle);
+    }
+
+    let targetChatId = activeChatIdRef.current;
+    let targetChatKey = targetChatId || '__guest__';
+
+    if (headers) {
+      if (isBrandNewChat) {
+        try {
+          const createRes = await axios.post(
+            `${apiUrl}/chats`,
+            {
+              title: chatTitle,
+              nodes: nextNodesAfterUser,
+              activeLeafId: userMsgId
+            },
+            { headers }
+          );
+          const created = createRes.data?.chat;
+          if (created) {
+            targetChatId = created.id;
+            targetChatKey = created.id;
+            activeChatIdRef.current = created.id;
+            setActiveChatId(created.id);
+            setChats((prev) => [
+              {
+                id: created.id,
+                title: created.title,
+                created_at: created.created_at,
+                updated_at: created.updated_at
+              },
+              ...prev.filter((c) => c.id !== created.id)
+            ]);
+          }
+        } catch (err) {
+          console.error('Error creating chat:', err);
+        }
+      } else {
+        persistChatUpdate(targetChatId, {
+          nodes: nextNodesAfterUser,
+          activeLeafId: userMsgId
+        });
+      }
+    }
+
+    chatTreesRef.current[targetChatKey] = {
+      nodes: nextNodesAfterUser,
+      activeLeafId: userMsgId
+    };
+
+    const controller = new AbortController();
+    const existingChatObj = chats.find((c) => c.id === targetChatKey);
+    const activeTitle = chatTitle || existingChatObj?.title || guestChatTitle || 'Active chat';
+    setChatStatus(targetChatKey, null);
+    setChatGenerating(targetChatKey, { abortController: controller, title: activeTitle });
+
+    const startTime = Date.now();
+    const requestHeaders = {
+      ...(headers || {}),
+      'ngrok-skip-browser-warning': '69420'
     };
 
     try {
-      abortControllerRef.current = new AbortController();
-      const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
-      const response = await axios.post(`${apiUrl}/chat`, {
-        instruction: textToSend
-      }, {
-        headers: { "ngrok-skip-browser-warning": "69420" } ,
-        signal: abortControllerRef.current.signal
-      });
+      const response = await axios.post(
+        `${apiUrl}/chat`,
+        { instruction: textToSend },
+        { headers: requestHeaders, signal: controller.signal }
+      );
       
       const endTime = Date.now();
-      const timeTaken = formatTime(endTime - startTime);
+      const timeTaken = formatDuration(endTime - startTime);
       
       const aiMsgId = (Date.now() + 1).toString();
       const newAiNode = {
@@ -158,63 +618,191 @@ function App() {
         childrenIds: [],
         timeTaken: timeTaken
       };
-      
-      setNodes(prev => {
-        const nextNodes = { ...prev, [aiMsgId]: newAiNode };
-        nextNodes[userMsgId] = {
-          ...nextNodes[userMsgId],
-          childrenIds: [...nextNodes[userMsgId].childrenIds, aiMsgId]
-        };
-        return nextNodes;
-      });
-      setActiveLeafId(aiMsgId);
+
+      const baseTreeNodes = chatTreesRef.current[targetChatKey]?.nodes || nextNodesAfterUser;
+      const nextNodesAfterAi = { ...baseTreeNodes, [aiMsgId]: newAiNode };
+      nextNodesAfterAi[userMsgId] = {
+        ...nextNodesAfterAi[userMsgId],
+        childrenIds: [...(nextNodesAfterAi[userMsgId]?.childrenIds || []), aiMsgId]
+      };
+
+      chatTreesRef.current[targetChatKey] = {
+        nodes: nextNodesAfterAi,
+        activeLeafId: aiMsgId
+      };
+
+      const viewingTarget =
+        (targetChatId && activeChatIdRef.current === targetChatId) ||
+        (!targetChatId && !activeChatIdRef.current && targetChatKey === '__guest__');
+
+      if (viewingTarget) {
+        nodesRef.current = nextNodesAfterAi;
+        setNodes(nextNodesAfterAi);
+        setActiveLeafId(aiMsgId);
+        setChatStatus(targetChatKey, null);
+      } else {
+        setChatStatus(targetChatKey, 'success');
+      }
+
+      if (targetChatId) {
+        await persistChatUpdate(targetChatId, {
+          nodes: nextNodesAfterAi,
+          activeLeafId: aiMsgId
+        });
+      }
     } catch (error) {
       console.error('Error fetching response:', error);
       const isCancelled = axios.isCancel(error);
       const endTime = Date.now();
-      const timeTaken = formatTime(endTime - startTime);
+      const timeTaken = formatDuration(endTime - startTime);
       const aiMsgId = (Date.now() + 1).toString();
       const errorNode = {
         id: aiMsgId,
         role: 'ai',
-        content: isCancelled ? 'Generation cancelled.' : `Error: ${error.response?.data?.error || 'Could not connect to the backend server.'}`,
+        content: isCancelled
+          ? 'Generation cancelled.'
+          : `Error: ${error.response?.data?.error || 'Could not connect to the backend server.'}`,
         parentId: userMsgId,
         childrenIds: [],
         timeTaken: timeTaken
       };
-      setNodes(prev => {
-        const nextNodes = { ...prev, [aiMsgId]: errorNode };
-        nextNodes[userMsgId] = {
-          ...nextNodes[userMsgId],
-          childrenIds: [...nextNodes[userMsgId].childrenIds, aiMsgId]
-        };
-        return nextNodes;
-      });
-      setActiveLeafId(aiMsgId);
+
+      const baseTreeNodes = chatTreesRef.current[targetChatKey]?.nodes || nextNodesAfterUser;
+      const nextNodesAfterAi = { ...baseTreeNodes, [aiMsgId]: errorNode };
+      nextNodesAfterAi[userMsgId] = {
+        ...nextNodesAfterAi[userMsgId],
+        childrenIds: [...(nextNodesAfterAi[userMsgId]?.childrenIds || []), aiMsgId]
+      };
+
+      chatTreesRef.current[targetChatKey] = {
+        nodes: nextNodesAfterAi,
+        activeLeafId: aiMsgId
+      };
+
+      const viewingTarget =
+        (targetChatId && activeChatIdRef.current === targetChatId) ||
+        (!targetChatId && !activeChatIdRef.current && targetChatKey === '__guest__');
+
+      if (viewingTarget) {
+        nodesRef.current = nextNodesAfterAi;
+        setNodes(nextNodesAfterAi);
+        setActiveLeafId(aiMsgId);
+        setChatStatus(targetChatKey, null);
+      } else if (!isCancelled) {
+        setChatStatus(targetChatKey, 'error');
+      }
+
+      if (targetChatId) {
+        await persistChatUpdate(targetChatId, {
+          nodes: nextNodesAfterAi,
+          activeLeafId: aiMsgId
+        });
+      }
     } finally {
-      setIsLoading(false);
-      abortControllerRef.current = null;
+      setChatGenerating(targetChatKey, null);
     }
   };
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!isLoading && input.trim()) {
+      if (!isCurrentChatGenerating && !isBlockedByOtherChat && input.trim()) {
         handleSend();
       }
     }
   };
 
   const handleNewChat = () => {
-    if (isLoading) {
-      handleCancel();
+    if (isListening) {
+      stopListening();
     }
+    // Keep any in-flight generation running in the background
+    activeChatIdRef.current = null;
+    setActiveChatId(null);
+    setGuestChatTitle('');
+    nodesRef.current = {};
     setNodes({});
     setActiveLeafId(null);
+    setEditingNodeId(null);
     setInput('');
-    setIsSidebarOpen(false);
+    if (window.innerWidth <= 768) {
+      setIsSidebarOpen(false);
+    }
     inputRef.current?.focus();
+  };
+
+  const handleSelectChat = async (chatId) => {
+    if (isListening) {
+      stopListening();
+    }
+    setChatStatus(chatId, null);
+    if (chatId === activeChatIdRef.current) {
+      if (window.innerWidth <= 768) setIsSidebarOpen(false);
+      return;
+    }
+
+    // Never cancel background generations when switching to read another conversation
+    const cached = chatTreesRef.current[chatId];
+    if (activeGenerationsRef.current[chatId] && cached) {
+      activeChatIdRef.current = chatId;
+      setActiveChatId(chatId);
+      nodesRef.current = cached.nodes || {};
+      setNodes(cached.nodes || {});
+      setActiveLeafId(cached.activeLeafId || null);
+      setInput('');
+      setEditingNodeId(null);
+      if (window.innerWidth <= 768) setIsSidebarOpen(false);
+      return;
+    }
+
+    const headers = getAuthHeaders();
+    if (!headers) return;
+
+    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    try {
+      const res = await axios.get(`${apiUrl}/chats/${chatId}`, { headers });
+      const loaded = res.data?.chat;
+      if (loaded) {
+        activeChatIdRef.current = loaded.id;
+        setActiveChatId(loaded.id);
+        const loadedNodes = loaded.nodes || {};
+        chatTreesRef.current[loaded.id] = {
+          nodes: loadedNodes,
+          activeLeafId: loaded.activeLeafId || null
+        };
+        nodesRef.current = loadedNodes;
+        setNodes(loadedNodes);
+        setActiveLeafId(loaded.activeLeafId || null);
+        setInput('');
+        setEditingNodeId(null);
+        if (window.innerWidth <= 768) {
+          setIsSidebarOpen(false);
+        }
+      }
+    } catch (err) {
+      console.error('Error loading chat:', err);
+    }
+  };
+
+  const handleDeleteChat = async (e, chatId) => {
+    e.stopPropagation();
+    if (activeGenerationsRef.current[chatId]) {
+      handleCancel(chatId);
+    }
+    const headers = getAuthHeaders();
+    if (!headers) return;
+
+    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    try {
+      await axios.delete(`${apiUrl}/chats/${chatId}`, { headers });
+      delete chatTreesRef.current[chatId];
+      setChats((prev) => prev.filter((c) => c.id !== chatId));
+      if (activeChatIdRef.current === chatId) {
+        handleNewChat();
+      }
+    } catch (err) {
+      console.error('Error deleting chat:', err);
+    }
   };
 
   const handleCopy = (text, id) => {
@@ -230,33 +818,30 @@ function App() {
 
   const handleEditSubmit = async (msg) => {
     setEditingNodeId(null);
-    if (editText.trim() === msg.content) return; // No change
-    
-    if (isLoading) {
-      handleCancel();
-    }
+    const trimmedEdit = editText.trim();
+    if (!trimmedEdit || trimmedEdit === msg.content) return; // No change
+    if (isCurrentChatGenerating || isBlockedByOtherChat) return;
+
+    const targetChatId = activeChatIdRef.current;
+    const targetChatKey = targetChatId || '__guest__';
 
     // Create a new user node for the branch
     const userMsgId = Date.now().toString();
     const newUserNode = {
       id: userMsgId,
       role: 'user',
-      content: editText.trim(),
+      content: trimmedEdit,
       parentId: msg.parentId,
       childrenIds: []
     };
 
-    setNodes(prev => {
-      const nextNodes = { ...prev, [userMsgId]: newUserNode };
-      // Link this new user node to the original parent, creating the branch < 2 / 2 >
-      if (msg.parentId && nextNodes[msg.parentId]) {
-        nextNodes[msg.parentId] = {
-          ...nextNodes[msg.parentId],
-          childrenIds: [...nextNodes[msg.parentId].childrenIds, userMsgId]
-        };
-      }
-      return nextNodes;
-    });
+    const nextNodesAfterEdit = { ...nodesRef.current, [userMsgId]: newUserNode };
+    if (msg.parentId && nextNodesAfterEdit[msg.parentId]) {
+      nextNodesAfterEdit[msg.parentId] = {
+        ...nextNodesAfterEdit[msg.parentId],
+        childrenIds: [...nextNodesAfterEdit[msg.parentId].childrenIds, userMsgId]
+      };
+    }
 
     const path = getActivePath();
     const userNodeIndex = path.findIndex(n => n.id === msg.id);
@@ -267,33 +852,69 @@ function App() {
       }
     }
 
+    nodesRef.current = nextNodesAfterEdit;
+    setNodes(nextNodesAfterEdit);
     setActiveLeafId(userMsgId);
-    setIsLoading(true);
+    chatTreesRef.current[targetChatKey] = {
+      nodes: nextNodesAfterEdit,
+      activeLeafId: userMsgId
+    };
+
+    const controller = new AbortController();
+    const existingChatObj = chats.find((c) => c.id === targetChatKey);
+    setChatStatus(targetChatKey, null);
+    setChatGenerating(targetChatKey, {
+      abortController: controller,
+      title: existingChatObj?.title || guestChatTitle || 'Active chat'
+    });
     
     const startTime = Date.now();
-    const formatTime = (ms) => {
-      const totalSeconds = ms / 1000;
-      if (totalSeconds < 60) return `${totalSeconds.toFixed(1)}s`;
-      const minutes = Math.floor(totalSeconds / 60);
-      const seconds = Math.floor(totalSeconds % 60);
-      if (minutes < 60) return `${minutes}m ${seconds}s`;
-      const hours = Math.floor(minutes / 60);
-      const remainingMinutes = minutes % 60;
-      return `${hours}h ${remainingMinutes}m`;
+    const headers = getAuthHeaders();
+
+    const applyAiAndCopyNodes = (aiNode) => {
+      const baseNodes = chatTreesRef.current[targetChatKey]?.nodes || nextNodesAfterEdit;
+      const nextNodes = { ...baseNodes, [aiNode.id]: aiNode };
+      nextNodes[userMsgId] = {
+        ...nextNodes[userMsgId],
+        childrenIds: [aiNode.id]
+      };
+
+      let parentForCopied = aiNode.id;
+      let lastCopiedId = aiNode.id;
+
+      for (const oldNode of nodesToCopy) {
+        const newNodeId = Date.now().toString() + Math.random().toString().slice(2, 6);
+        const copiedNode = {
+          ...oldNode,
+          id: newNodeId,
+          parentId: parentForCopied,
+          childrenIds: []
+        };
+        nextNodes[newNodeId] = copiedNode;
+        nextNodes[parentForCopied] = {
+          ...nextNodes[parentForCopied],
+          childrenIds: [newNodeId]
+        };
+        parentForCopied = newNodeId;
+        lastCopiedId = newNodeId;
+      }
+
+      return { nextNodes, lastCopiedId };
     };
 
     try {
-      abortControllerRef.current = new AbortController();
       const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
-      const response = await axios.post(`${apiUrl}/chat`, {
-        instruction: editText.trim()
-      }, {
-        headers: { "ngrok-skip-browser-warning": "69420" },
-        signal: abortControllerRef.current.signal
-      });
+      const response = await axios.post(
+        `${apiUrl}/chat`,
+        { instruction: trimmedEdit },
+        {
+          headers: { ...(headers || {}), "ngrok-skip-browser-warning": "69420" },
+          signal: controller.signal
+        }
+      );
       
       const endTime = Date.now();
-      const timeTaken = formatTime(endTime - startTime);
+      const timeTaken = formatDuration(endTime - startTime);
       
       const aiMsgId = (Date.now() + 1).toString();
       const newAiNode = {
@@ -305,44 +926,37 @@ function App() {
         timeTaken: timeTaken
       };
       
-      let lastCopiedId = aiMsgId;
+      const { nextNodes, lastCopiedId } = applyAiAndCopyNodes(newAiNode);
+      chatTreesRef.current[targetChatKey] = {
+        nodes: nextNodes,
+        activeLeafId: lastCopiedId
+      };
 
-      setNodes(prev => {
-        const nextNodes = { ...prev, [aiMsgId]: newAiNode };
-        nextNodes[userMsgId] = {
-          ...nextNodes[userMsgId],
-          childrenIds: [aiMsgId]
-        };
-        
-        let parentForCopied = aiMsgId;
-        
-        for (const oldNode of nodesToCopy) {
-          const newNodeId = Date.now().toString() + Math.random().toString().slice(2, 6);
-          const copiedNode = {
-            ...oldNode,
-            id: newNodeId,
-            parentId: parentForCopied,
-            childrenIds: []
-          };
-          nextNodes[newNodeId] = copiedNode;
-          nextNodes[parentForCopied] = {
-            ...nextNodes[parentForCopied],
-            childrenIds: [newNodeId]
-          };
-          parentForCopied = newNodeId;
-          lastCopiedId = newNodeId;
-        }
-        
-        return nextNodes;
-      });
+      const viewingTarget =
+        (targetChatId && activeChatIdRef.current === targetChatId) ||
+        (!targetChatId && !activeChatIdRef.current && targetChatKey === '__guest__');
 
-      setActiveLeafId(prevId => prevId === userMsgId ? lastCopiedId : prevId);
+      if (viewingTarget) {
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+        setActiveLeafId(prevId => prevId === userMsgId ? lastCopiedId : prevId);
+        setChatStatus(targetChatKey, null);
+      } else {
+        setChatStatus(targetChatKey, 'success');
+      }
+
+      if (targetChatId) {
+        await persistChatUpdate(targetChatId, {
+          nodes: nextNodes,
+          activeLeafId: lastCopiedId
+        });
+      }
 
     } catch (error) {
       console.error('Error fetching response:', error);
       const isCancelled = axios.isCancel(error);
       const endTime = Date.now();
-      const timeTaken = formatTime(endTime - startTime);
+      const timeTaken = formatDuration(endTime - startTime);
       const aiMsgId = (Date.now() + 1).toString();
       const errorNode = {
         id: aiMsgId,
@@ -353,44 +967,77 @@ function App() {
         timeTaken: timeTaken
       };
       
-      let lastCopiedId = aiMsgId;
+      const { nextNodes, lastCopiedId } = applyAiAndCopyNodes(errorNode);
+      chatTreesRef.current[targetChatKey] = {
+        nodes: nextNodes,
+        activeLeafId: lastCopiedId
+      };
 
-      setNodes(prev => {
-        const nextNodes = { ...prev, [aiMsgId]: errorNode };
-        nextNodes[userMsgId] = {
-          ...nextNodes[userMsgId],
-          childrenIds: [aiMsgId]
-        };
-        
-        let parentForCopied = aiMsgId;
-        
-        for (const oldNode of nodesToCopy) {
-          const newNodeId = Date.now().toString() + Math.random().toString().slice(2, 6);
-          const copiedNode = {
-            ...oldNode,
-            id: newNodeId,
-            parentId: parentForCopied,
-            childrenIds: []
-          };
-          nextNodes[newNodeId] = copiedNode;
-          nextNodes[parentForCopied] = {
-            ...nextNodes[parentForCopied],
-            childrenIds: [newNodeId]
-          };
-          parentForCopied = newNodeId;
-          lastCopiedId = newNodeId;
-        }
-        
-        return nextNodes;
-      });
+      const viewingTarget =
+        (targetChatId && activeChatIdRef.current === targetChatId) ||
+        (!targetChatId && !activeChatIdRef.current && targetChatKey === '__guest__');
 
-      setActiveLeafId(prevId => prevId === userMsgId ? lastCopiedId : prevId);
+      if (viewingTarget) {
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+        setActiveLeafId(prevId => prevId === userMsgId ? lastCopiedId : prevId);
+        setChatStatus(targetChatKey, null);
+      } else if (!isCancelled) {
+        setChatStatus(targetChatKey, 'error');
+      }
+
+      if (targetChatId) {
+        await persistChatUpdate(targetChatId, {
+          nodes: nextNodes,
+          activeLeafId: lastCopiedId
+        });
+      }
 
     } finally {
-      setIsLoading(false);
-      abortControllerRef.current = null;
+      setChatGenerating(targetChatKey, null);
     }
   };
+
+  if (route === '/login' || route === '/signup') {
+    return (
+      <AuthPage
+        mode={route === '/signup' ? 'signup' : 'login'}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onSwitchMode={(nextMode) => navigate(nextMode === 'signup' ? '/signup' : '/login')}
+        onBackToChat={() => navigate('/')}
+        onAuthSuccess={handleAuthSuccess}
+      />
+    );
+  }
+
+  if (route === '/plans') {
+    return (
+      <PlansPage
+        user={user}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onBackToChat={() => navigate('/')}
+        onGoToLogin={() => navigate('/login')}
+        onPlanUpdated={handleUserUpdated}
+      />
+    );
+  }
+
+  if (route === '/settings') {
+    return (
+      <SettingsPage
+        user={user}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onBackToChat={() => navigate('/')}
+        onOpenPlans={() => navigate('/plans')}
+        onGoToLogin={() => navigate('/login')}
+        onProfileUpdated={handleUserUpdated}
+        onLogout={handleLogout}
+      />
+    );
+  }
 
   return (
     <div className="app-layout" data-theme={theme}>
@@ -424,19 +1071,139 @@ function App() {
         </button>
         
         <div className="history-list">
-          <div className={`history-item ${!isEmpty ? 'active' : ''}`}>
-            <MessageSquare size={16} />
-            <span>Current Conversation</span>
-          </div>
+          {user ? (
+            chats.length > 0 ? (
+              chats.map((chat) => {
+                const isSelected = activeChatId === chat.id;
+                const isRunning = Boolean(activeGenerations[chat.id]);
+                const awayStatus = !isSelected
+                  ? (isRunning ? 'generating' : chatStatuses[chat.id] || null)
+                  : null;
+
+                return (
+                  <div
+                    key={chat.id}
+                    className={`history-item ${isSelected ? 'active' : ''} ${awayStatus ? `status-${awayStatus}` : ''}`}
+                    onClick={() => handleSelectChat(chat.id)}
+                    title={chat.title}
+                  >
+                    {isRunning ? (
+                      <span className="history-gen-spinner" title="Generating..."></span>
+                    ) : awayStatus ? (
+                      <span className="history-dot-slot" title={awayStatus === 'success' ? 'Response ready' : 'Failed'}>
+                        <span className={`history-status-dot ${awayStatus}`}></span>
+                      </span>
+                    ) : (
+                      <MessageSquare size={16} />
+                    )}
+                    <span className="history-title">{chat.title}</span>
+                    <button
+                      type="button"
+                      className="history-delete-btn"
+                      onClick={(e) => handleDeleteChat(e, chat.id)}
+                      title="Delete chat"
+                      aria-label={`Delete ${chat.title}`}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="history-empty">No saved chats yet</div>
+            )
+          ) : (
+            <div className={`history-item ${!isEmpty ? 'active' : ''}`}>
+              <MessageSquare size={16} />
+              <span className="history-title">{guestChatTitle || 'Current Conversation'}</span>
+            </div>
+          )}
         </div>
 
-        <div className="sidebar-footer">
-          <div className="user-profile">
-            <div className="avatar user">
-              <User size={16} />
+        <div className="sidebar-footer" ref={profileMenuRef}>
+          {user ? (
+            <div className="profile-menu-wrapper">
+              {isProfileMenuOpen && (
+                <div className="profile-popover" role="menu">
+                  <div className="profile-popover-header">
+                    <div className="profile-popover-email">{user.email}</div>
+                    <div className="profile-popover-plan">
+                      <span>Current plan</span>
+                      <span className={`plan-pill plan-${(user.plan || 'standard').toLowerCase()}`}>
+                        {formatPlanLabel(user.plan)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="profile-menu-item"
+                    onClick={() => navigate('/plans')}
+                  >
+                    <Sparkles size={16} />
+                    <span>Upgrade plans</span>
+                    <span className={`plan-pill compact plan-${(user.plan || 'standard').toLowerCase()}`}>
+                      {formatPlanLabel(user.plan)}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="profile-menu-item"
+                    onClick={() => navigate('/settings')}
+                  >
+                    <Settings size={16} />
+                    <span>Settings</span>
+                  </button>
+
+                  <div className="profile-menu-divider" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="profile-menu-item danger"
+                    onClick={handleLogout}
+                  >
+                    <LogOut size={16} />
+                    <span>Log out</span>
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className={`user-profile ${isProfileMenuOpen ? 'active' : ''}`}
+                onClick={() => setIsProfileMenuOpen((prev) => !prev)}
+                aria-expanded={isProfileMenuOpen}
+                aria-haspopup="menu"
+              >
+                <div className="avatar signed-in">{getInitials(user.name)}</div>
+                <div className="user-profile-meta">
+                  <div className="user-profile-top">
+                    <span className="user-profile-name">{user.name}</span>
+                    <span className={`plan-pill compact plan-${(user.plan || 'standard').toLowerCase()}`}>
+                      {formatPlanLabel(user.plan)}
+                    </span>
+                  </div>
+                  <span className="user-profile-email">{user.email}</span>
+                </div>
+                <ChevronsUpDown size={16} className="profile-chevron" />
+              </button>
             </div>
-            <span>Sign in</span>
-          </div>
+          ) : (
+            <button
+              type="button"
+              className="user-profile"
+              onClick={() => navigate('/login')}
+            >
+              <div className="avatar user">
+                <User size={16} />
+              </div>
+              <span>Sign in</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -490,9 +1257,15 @@ function App() {
                   
                   {msg.role === 'user' && !isEditing && (
                     <div className="message-header">
-                      <div className="avatar user">
-                        <User size={16} />
-                      </div>
+                      {user ? (
+                        <div className="avatar signed-in" title={user.name}>
+                          {getInitials(user.name)}
+                        </div>
+                      ) : (
+                        <div className="avatar user">
+                          <User size={16} />
+                        </div>
+                      )}
                       <span>You</span>
                     </div>
                   )}
@@ -553,7 +1326,7 @@ function App() {
                       </button>
                     )}
                     
-                    {!isEditing && msg.role === 'user' && (
+                    {!isEditing && msg.role === 'user' && !isCurrentChatGenerating && !isBlockedByOtherChat && (
                       <button 
                         className="action-btn" 
                         onClick={() => handleEditStart(msg)}
@@ -569,7 +1342,7 @@ function App() {
             );
           })}
           
-          {isLoading && !reloadingNodeId && (
+          {isCurrentChatGenerating && !reloadingNodeId && (
             <div className="message-wrapper ai">
               <div className="message-content">
                 <div className="loading-dots">
@@ -585,20 +1358,90 @@ function App() {
         </div>
 
         <div className="input-area-wrapper">
-          <div className="input-container">
+          {speechError && (
+            <div className="speech-error">{speechError}</div>
+          )}
+          {isBlockedByOtherChat && (
+            <div className="concurrency-banner" role="status">
+              <span>
+                {maxConcurrentChats === 1
+                  ? `Model is busy in "${activeGenerations[firstActiveChatKey]?.title || 'another chat'}".`
+                  : `All ${maxConcurrentChats} parallel model instances are busy.`}
+              </span>
+              <div className="concurrency-banner-actions">
+                {firstActiveChatKey && firstActiveChatKey !== '__guest__' && (
+                  <button
+                    type="button"
+                    className="concurrency-link-btn"
+                    onClick={() => handleSelectChat(firstActiveChatKey)}
+                  >
+                    View active chat
+                  </button>
+                )}
+                {maxConcurrentChats === 1 && (
+                  <button
+                    type="button"
+                    className="concurrency-upgrade-btn"
+                    onClick={() => navigate('/plans')}
+                  >
+                    Upgrade to Max
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          <div className={`input-container ${isListening ? 'listening' : ''} ${isBlockedByOtherChat ? 'blocked' : ''}`}>
             <textarea
               ref={inputRef}
               className="chat-input"
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                if (isListening || shouldListenRef.current) {
+                  stopListening();
+                }
+                setInput(e.target.value);
+              }}
               onKeyDown={handleKeyDown}
-              placeholder="Message your assistant..."
+              placeholder={
+                isBlockedByOtherChat
+                  ? 'Wait for the running chat to finish (or upgrade to Max for parallel chats)...'
+                  : isListening
+                    ? 'Listening... speak your prompt'
+                    : 'Message your assistant...'
+              }
               rows={1}
             />
-            {isLoading ? (
+            <button
+              type="button"
+              className={`mic-btn ${isListening ? 'listening' : ''}`}
+              onClick={toggleListening}
+              disabled={isCurrentChatGenerating || isBlockedByOtherChat}
+              title={
+                !SpeechRecognitionAPI
+                  ? 'Voice input unavailable in this browser'
+                  : isListening
+                    ? 'Stop voice input'
+                    : 'Speak prompt'
+              }
+            >
+              {isListening ? (
+                <>
+                  <span className="voice-bars" aria-hidden="true">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                  </span>
+                  <span className="mic-stop-label">Stop</span>
+                </>
+              ) : (
+                <Mic size={18} />
+              )}
+            </button>
+            {isCurrentChatGenerating ? (
               <button 
                 className="send-btn stop-btn" 
-                onClick={handleCancel}
+                onClick={() => handleCancel(currentChatKey)}
                 title="Stop generating"
               >
                 <div className="stop-icon-wrapper">
@@ -610,7 +1453,8 @@ function App() {
               <button 
                 className="send-btn" 
                 onClick={() => handleSend(null, activeLeafId)} 
-                disabled={!input.trim()}
+                disabled={!input.trim() || isBlockedByOtherChat}
+                title={isBlockedByOtherChat ? 'Model busy in another chat' : 'Send message'}
               >
                 <Send size={18} />
               </button>
