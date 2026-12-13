@@ -41,7 +41,8 @@ body {
   background-color: var(--main-bg);
   color: var(--text-primary);
   height: 100vh;
-  width: 100vw;
+  height: 100dvh;
+  width: 100%;
   overflow: hidden;
   transition: background-color 0.4s ease, color 0.4s ease;
 }
@@ -53,8 +54,10 @@ body {
 
 .app-layout {
   display: flex;
-  width: 100vw;
+  width: 100%;
   height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
   background-color: var(--main-bg);
   color: var(--text-primary);
 }
@@ -196,7 +199,7 @@ body {
   text-overflow: ellipsis;
 }
 
-.history-delete-btn {
+.history-menu-trigger {
   opacity: 0;
   background: transparent;
   border: none;
@@ -211,14 +214,135 @@ body {
   flex-shrink: 0;
 }
 
-.history-item:hover .history-delete-btn,
-.history-item.active .history-delete-btn {
+.history-item:hover .history-menu-trigger,
+.history-item.active .history-menu-trigger,
+.history-menu-trigger.open {
   opacity: 1;
 }
 
-.history-delete-btn:hover {
+.history-menu-trigger:hover,
+.history-menu-trigger.open {
+  color: var(--text-primary);
+  background: rgba(128, 128, 128, 0.16);
+}
+
+.history-menu-popover {
+  position: fixed;
+  width: 160px;
+  background: var(--input-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 0.35rem;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.35);
+  z-index: 300;
+  animation: fadeIn 0.14s ease-out;
+}
+
+.history-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 0.65rem;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.history-menu-item:hover:not(:disabled) {
+  background: var(--sidebar-hover);
+}
+
+.history-menu-item:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.history-menu-item.danger {
+  color: #ef4444;
+}
+
+.history-menu-item.danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.history-menu-divider {
+  height: 1px;
+  background: var(--border-color);
+  margin: 0.25rem 0.35rem;
+}
+
+.history-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  flex-shrink: 0;
+}
+
+.history-item:hover .history-actions,
+.history-item.active .history-actions,
+.history-actions.visible {
+  opacity: 1;
+}
+
+.history-action-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 0.25rem;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.15s ease, background 0.15s ease;
+  flex-shrink: 0;
+}
+
+.history-action-btn:hover {
+  color: var(--text-primary);
+  background: rgba(128, 128, 128, 0.14);
+}
+
+.history-action-btn.save:hover {
+  color: #10a37f;
+  background: rgba(16, 163, 127, 0.14);
+}
+
+.history-action-btn.delete:hover {
   color: #ef4444;
   background: rgba(239, 68, 68, 0.12);
+}
+
+.history-action-btn:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+
+.history-rename-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--main-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 0.22rem 0.45rem;
+  font-family: inherit;
+  font-size: 0.86rem;
+  outline: none;
+}
+
+.history-rename-input:focus {
+  border-color: var(--text-primary);
 }
 
 .history-empty {
@@ -537,9 +661,11 @@ body {
 /* Main Chat Area */
 .main-chat {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
   position: relative;
 }
 
@@ -674,6 +800,8 @@ body {
   font-size: 1rem;
   white-space: pre-wrap;
   word-wrap: break-word;
+  overflow-wrap: anywhere;
+  max-width: 100%;
   position: relative;
 }
 
@@ -1004,6 +1132,27 @@ body {
   gap: 0.5rem;
 }
 
+.header-export-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  background: var(--input-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  border-radius: 999px;
+  padding: 0.42rem 0.85rem;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.header-export-btn:hover {
+  background: var(--sidebar-hover);
+  border-color: var(--text-secondary);
+}
+
 /* Branching Nav Arrows */
 .branch-nav {
   display: inline-flex;
@@ -1131,33 +1280,140 @@ body {
 }
 
 /* Responsiveness */
+@media (hover: none), (max-width: 768px) {
+  .message-actions,
+  .history-menu-trigger {
+    opacity: 1;
+  }
+  .action-btn,
+  .history-menu-trigger {
+    padding: 0.42rem;
+  }
+}
+
 @media (max-width: 768px) {
   .sidebar-overlay.open {
     display: block !important;
     opacity: 1;
+    z-index: 190;
   }
   .sidebar {
-    position: absolute;
-    height: 100%;
-    margin-left: -280px;
-  }
-  .sidebar:not(.closed) {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(280px, 85vw);
+    height: 100vh;
+    height: 100dvh;
     margin-left: 0;
+    transform: translateX(0);
+    z-index: 200;
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.35);
+    padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
   }
-  .edit-container {
-    min-width: 100%;
+  .sidebar.closed {
+    margin-left: 0;
+    transform: translateX(-105%);
+    box-shadow: none;
+  }
+  .floating-toggle-btn {
+    top: 8px;
+    left: 10px;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
   }
   .header {
-    padding: 0 1rem;
+    height: 56px;
+    padding: 0 0.85rem 0 3.5rem;
+  }
+  .header-export-btn {
+    padding: 0.38rem 0.7rem;
+    font-size: 0.78rem;
+  }
+  .hero-section {
+    top: 34%;
+    padding: 0 1.25rem;
+  }
+  .hero-section h1 {
+    font-size: 1.85rem;
+    line-height: 1.22;
+  }
+  .main-chat.is-empty .input-area-wrapper {
+    bottom: 45%;
+  }
+  .chat-messages {
+    padding: 4.5rem 0 135px 0;
+    gap: 1.1rem;
   }
   .message-wrapper {
-    padding: 0 1rem;
+    padding: 0 0.75rem;
   }
   .message-content {
-    max-width: 95%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .message-bubble {
+    padding: 0.85rem 1.05rem;
+    border-radius: 20px;
+    font-size: 0.96rem;
+    line-height: 1.55;
+  }
+  .edit-container {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    padding: 0.75rem;
+  }
+  .input-area-wrapper {
+    padding: 0.75rem 0.75rem calc(1.55rem + env(safe-area-inset-bottom, 0px));
   }
   .input-container {
     max-width: 100%;
+    border-radius: 20px;
+    padding: 0.42rem 0.65rem;
+  }
+  .chat-input,
+  .edit-textarea,
+  .history-rename-input,
+  .auth-input-wrap input,
+  .auth-server-row input,
+  .settings-input-wrap input {
+    font-size: 16px;
+  }
+  .disclaimer-text {
+    bottom: 4px;
+    font-size: 0.68rem;
+    padding: 0 0.75rem;
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .hero-section h1 {
+    font-size: 1.55rem;
+  }
+  .send-btn,
+  .mic-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .mic-btn.listening {
+    padding: 0 0.65rem;
+    font-size: 0.78rem;
+  }
+}
+
+@media (max-height: 580px) {
+  .main-chat.is-empty .hero-section {
+    top: 26%;
+  }
+  .main-chat.is-empty .hero-section h1 {
+    font-size: 1.45rem;
+    margin-bottom: 0.5rem;
+  }
+  .main-chat.is-empty .input-area-wrapper {
+    bottom: 36%;
   }
 }
 
@@ -1203,9 +1459,12 @@ body {
 /* Standalone Auth Page (Login / Signup) */
 .auth-page {
   position: relative;
-  height: 100vh;
-  width: 100vw;
+  min-height: 100vh;
+  min-height: 100dvh;
+  height: 100dvh;
+  width: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
   background-color: var(--main-bg);
   color: var(--text-primary);
   display: flex;
@@ -1590,6 +1849,87 @@ body {
   text-underline-offset: 3px;
 }
 
+.auth-server-toggle {
+  margin-top: 0.75rem;
+}
+
+.auth-server-toggle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.auth-server-box {
+  margin-top: 0.75rem;
+  padding: 0.85rem;
+  border-radius: 14px;
+  background: var(--main-bg);
+  border: 1px solid var(--border-color);
+  text-align: left;
+}
+
+.auth-server-box label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 0.4rem;
+}
+
+.auth-server-row {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.auth-server-row input {
+  flex: 1;
+  min-width: 160px;
+  background: var(--input-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  padding: 0.5rem 0.65rem;
+  font-family: inherit;
+  font-size: 0.85rem;
+  outline: none;
+}
+
+.auth-server-row input:focus {
+  border-color: var(--text-primary);
+}
+
+.auth-server-save-btn,
+.auth-server-reset-btn {
+  padding: 0.5rem 0.8rem !important;
+  border-radius: 10px;
+  font-size: 0.8rem !important;
+  text-decoration: none !important;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.auth-server-save-btn {
+  background: var(--text-primary) !important;
+  color: var(--main-bg) !important;
+}
+
+.auth-server-reset-btn {
+  border: 1px solid var(--border-color) !important;
+  color: var(--text-secondary) !important;
+}
+
+.auth-server-hint {
+  margin-top: 0.45rem;
+  font-size: 0.78rem;
+  color: #10a37f;
+  word-break: break-all;
+}
+
 @media (max-width: 900px) {
   .auth-topbar {
     padding: 1rem 1.25rem;
@@ -1617,9 +1957,12 @@ body {
 /* Shared Subpages (Plans & Settings) */
 .subpage {
   position: relative;
-  height: 100vh;
-  width: 100vw;
+  min-height: 100vh;
+  min-height: 100dvh;
+  height: 100dvh;
+  width: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
   background-color: var(--main-bg);
   color: var(--text-primary);
   display: flex;
@@ -1971,6 +2314,8 @@ body {
 .settings-actions {
   display: flex;
   justify-content: flex-end;
+  gap: 0.6rem;
+  flex-wrap: wrap;
 }
 
 .settings-row {
@@ -1983,9 +2328,49 @@ body {
 .settings-plan-line {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.55rem;
   margin-bottom: 0.25rem;
   font-weight: 500;
+}
+
+.plan-pill.billing-pill {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.settings-plan-details {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border-color);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem 1.25rem;
+}
+
+.settings-plan-detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+
+.settings-detail-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.settings-detail-value {
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.settings-detail-value.is-expired {
+  color: #ef4444;
 }
 
 .settings-muted {
@@ -2056,18 +2441,60 @@ body {
 }
 
 @media (max-width: 640px) {
+  .auth-topbar,
   .subpage-topbar {
-    padding: 1rem 1.25rem;
+    padding: 0.9rem 1rem;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .subpage-topbar-right {
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .auth-shell {
+    padding: 0.5rem 1rem 2rem;
+    gap: 1.5rem;
+  }
+  .auth-brand-copy h1 {
+    font-size: 1.65rem;
+  }
+  .auth-card {
+    padding: 1.25rem;
+    border-radius: 20px;
   }
   .plans-container,
   .settings-container {
-    padding: 0.5rem 1.25rem 3rem;
+    padding: 0.5rem 1rem 2.75rem;
   }
-  .plans-header h1 {
-    font-size: 1.95rem;
+  .plans-header h1,
+  .settings-header h1 {
+    font-size: 1.75rem;
+  }
+  .billing-toggle button {
+    padding: 0.45rem 0.85rem;
+    font-size: 0.84rem;
+  }
+  .plan-card {
+    padding: 1.35rem 1.2rem;
+    border-radius: 20px;
+  }
+  .settings-card {
+    padding: 1.15rem 1.1rem;
+    border-radius: 16px;
   }
   .settings-row {
     flex-direction: column;
     align-items: flex-start;
+  }
+  .settings-plan-details {
+    grid-template-columns: 1fr;
+  }
+  .concurrency-banner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0.65rem 0.85rem;
+    font-size: 0.8rem;
   }
 }

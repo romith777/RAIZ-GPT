@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
+import { getApiUrl, getApiHeaders, describeConnectionError } from './api';
 import {
   ArrowLeft,
   Sun,
@@ -71,12 +72,21 @@ function PlansPage({
   onGoToLogin,
   onPlanUpdated
 }) {
-  const [billing, setBilling] = useState('monthly');
+  const currentPlan = (user?.plan || 'standard').toLowerCase();
+  const currentBilling = currentPlan === 'standard'
+    ? null
+    : ((user?.billingCycle || '').toLowerCase() || null);
+
+  const [billing, setBilling] = useState(currentBilling === 'yearly' ? 'yearly' : 'monthly');
   const [loadingPlan, setLoadingPlan] = useState(null);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  const currentPlan = (user?.plan || 'standard').toLowerCase();
+  useEffect(() => {
+    if (currentBilling === 'monthly' || currentBilling === 'yearly') {
+      setBilling(currentBilling);
+    }
+  }, [currentBilling]);
 
   const handleSelectPlan = async (planId) => {
     setError('');
@@ -87,7 +97,8 @@ function PlansPage({
       return;
     }
 
-    if (planId === currentPlan) return;
+    const isExactSameSelection = planId === currentPlan && (planId === 'standard' || currentBilling === billing);
+    if (isExactSameSelection) return;
 
     const token = localStorage.getItem('raiz_token');
     if (!token) {
@@ -95,30 +106,32 @@ function PlansPage({
       return;
     }
 
+    const nextBillingCycle = planId === 'standard' ? null : billing;
+
     setLoadingPlan(planId);
     try {
-      const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+      const apiUrl = getApiUrl();
       const res = await axios.post(
         `${apiUrl}/auth/plan`,
-        { plan: planId },
+        { plan: planId, billingCycle: nextBillingCycle },
         {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'ngrok-skip-browser-warning': '69420'
-          }
+          headers: getApiHeaders({ Authorization: `Bearer ${token}` })
         }
       );
 
       if (res.data?.user) {
         onPlanUpdated(res.data.user);
         const label = planId.charAt(0).toUpperCase() + planId.slice(1);
-        setSuccessMsg(`Active plan updated to ${label}.`);
+        const cycleText = nextBillingCycle
+          ? ` (${nextBillingCycle === 'yearly' ? 'Yearly' : 'Monthly'})`
+          : '';
+        setSuccessMsg(`Active plan updated to ${label}${cycleText}.`);
       }
     } catch (err) {
       if (err.response?.status === 401) {
         onGoToLogin();
       } else {
-        setError(err.response?.data?.error || 'Could not update plan. Please try again.');
+        setError(describeConnectionError(err));
       }
     } finally {
       setLoadingPlan(null);
@@ -139,6 +152,7 @@ function PlansPage({
           {user && (
             <span className={`plan-pill plan-${currentPlan}`}>
               Current plan: {currentPlan.charAt(0).toUpperCase() + currentPlan.slice(1)}
+              {currentBilling ? ` · ${currentBilling === 'yearly' ? 'Yearly' : 'Monthly'}` : ''}
             </span>
           )}
           <button
@@ -195,18 +209,23 @@ function PlansPage({
         <div className="plans-grid">
           {PLANS.map((tier) => {
             const Icon = tier.icon;
-            const isCurrent = user && currentPlan === tier.id;
+            const isSameTier = user && currentPlan === tier.id;
+            const isCurrent = isSameTier && (tier.id === 'standard' || currentBilling === billing);
+            const isBillingSwitch = isSameTier && tier.id !== 'standard' && currentBilling !== billing;
             const price = billing === 'yearly' ? tier.yearlyPrice : tier.monthlyPrice;
             const isUpdating = loadingPlan === tier.id;
             const currentIndex = PLANS.findIndex((p) => p.id === currentPlan);
             const tierIndex = PLANS.findIndex((p) => p.id === tier.id);
             const isDowngrade = user && tierIndex < currentIndex;
+            const billingLabel = billing === 'yearly' ? 'Yearly' : 'Monthly';
 
             let buttonLabel = `Select ${tier.name}`;
             if (!user) {
               buttonLabel = `Sign in for ${tier.name}`;
             } else if (isCurrent) {
               buttonLabel = 'Current plan';
+            } else if (isBillingSwitch) {
+              buttonLabel = currentBilling ? `Switch to ${billingLabel}` : `Set ${billingLabel} billing`;
             } else if (isDowngrade) {
               buttonLabel = `Switch to ${tier.name}`;
             } else {
@@ -216,7 +235,7 @@ function PlansPage({
             return (
               <article
                 key={tier.id}
-                className={`plan-card ${tier.id === 'plus' ? 'featured' : ''} ${isCurrent ? 'current' : ''}`}
+                className={`plan-card ${tier.id === 'plus' ? 'featured' : ''} ${isSameTier ? 'current' : ''}`}
               >
                 <div className="plan-card-top">
                   <div className="plan-card-title-row">
@@ -226,6 +245,10 @@ function PlansPage({
                     <h2>{tier.name}</h2>
                     {isCurrent ? (
                       <span className="plan-badge current-badge">Active</span>
+                    ) : isBillingSwitch ? (
+                      <span className="plan-badge current-badge">
+                        {currentBilling ? `On ${currentBilling === 'yearly' ? 'Yearly' : 'Monthly'}` : 'Current tier'}
+                      </span>
                     ) : tier.badge ? (
                       <span className="plan-badge">{tier.badge}</span>
                     ) : null}

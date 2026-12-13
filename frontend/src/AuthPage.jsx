@@ -12,10 +12,19 @@ import {
   AlertCircle,
   Cpu,
   GitBranch,
-  Mic
+  Mic,
+  Link2
 } from 'lucide-react';
 import LogoBlack from './assets/RAIZ_W.png';
 import LogoWhite from './assets/RAIZ_B.png';
+import {
+  getApiUrl,
+  getApiHeaders,
+  setCustomApiUrl,
+  clearCustomApiUrl,
+  hasCustomApiUrl,
+  describeConnectionError
+} from './api';
 
 function getPasswordStrength(password) {
   if (!password) return { level: 0, label: '' };
@@ -47,6 +56,9 @@ function AuthPage({
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [showServerConfig, setShowServerConfig] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(getApiUrl);
+  const [serverSavedMsg, setServerSavedMsg] = useState('');
 
   const strength = getPasswordStrength(password);
 
@@ -86,14 +98,14 @@ function AuthPage({
 
     setSubmitting(true);
     try {
-      const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+      const apiUrl = getApiUrl();
       const endpoint = isSignup ? '/auth/signup' : '/auth/login';
       const payload = isSignup
         ? { name: trimmedName, email: trimmedEmail, password }
         : { email: trimmedEmail, password };
 
       const response = await axios.post(`${apiUrl}${endpoint}`, payload, {
-        headers: { 'ngrok-skip-browser-warning': '69420' }
+        headers: getApiHeaders()
       });
 
       onAuthSuccess(response.data.token, response.data.user);
@@ -102,11 +114,27 @@ function AuthPage({
       if (serverMsg) {
         setError(serverMsg);
       } else {
-        setError('Could not reach the RAIZ server. Make sure app.py is running on port 7860.');
+        setError(describeConnectionError(err));
+        setShowServerConfig(true);
       }
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSaveServerUrl = (e) => {
+    e.preventDefault();
+    const saved = setCustomApiUrl(serverUrlInput);
+    setServerUrlInput(saved);
+    setError('');
+    setServerSavedMsg(`Using backend: ${saved}`);
+  };
+
+  const handleResetServerUrl = () => {
+    const def = clearCustomApiUrl();
+    setServerUrlInput(def);
+    setError('');
+    setServerSavedMsg(`Reset to default: ${def}`);
   };
 
   return (
@@ -347,6 +375,41 @@ function AuthPage({
                     Sign up
                   </button>
                 </span>
+              )}
+
+              <div className="auth-server-toggle">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setServerSavedMsg('');
+                    setShowServerConfig((prev) => !prev);
+                  }}
+                >
+                  <Link2 size={13} />
+                  <span>{showServerConfig ? 'Hide backend URL' : 'Backend server URL'}</span>
+                </button>
+              </div>
+
+              {showServerConfig && (
+                <form className="auth-server-box" onSubmit={handleSaveServerUrl}>
+                  <label htmlFor="auth-server-url">Colab / API URL</label>
+                  <div className="auth-server-row">
+                    <input
+                      id="auth-server-url"
+                      type="url"
+                      value={serverUrlInput}
+                      onChange={(e) => setServerUrlInput(e.target.value)}
+                      placeholder="https://your-id.ngrok-free.dev"
+                    />
+                    <button type="submit" className="auth-server-save-btn">Save</button>
+                    {hasCustomApiUrl() && (
+                      <button type="button" className="auth-server-reset-btn" onClick={handleResetServerUrl}>
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  {serverSavedMsg && <p className="auth-server-hint">{serverSavedMsg}</p>}
+                </form>
               )}
             </div>
           </div>

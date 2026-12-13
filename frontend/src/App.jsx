@@ -1,12 +1,13 @@
 import { useState, useRef, useEffect } from 'react';
 import axios from 'axios';
-import { Send, Plus, MessageSquare, Sun, Moon, User, Bot, Copy, Edit2, Check, ChevronLeft, ChevronRight, Square, Mic, LogOut, Sparkles, Settings, ChevronsUpDown, Trash2 } from 'lucide-react';
+import { Send, Plus, MessageSquare, Sun, Moon, User, Bot, Copy, Edit2, Check, ChevronLeft, ChevronRight, Square, Mic, LogOut, Sparkles, Settings, ChevronsUpDown, Trash2, Download, X, MoreHorizontal } from 'lucide-react';
 import './index.css';
 import LogoBlack from './assets/RAIZ_W.png';
 import LogoWhite from './assets/RAIZ_B.png';
 import AuthPage from './AuthPage';
 import PlansPage from './PlansPage';
 import SettingsPage from './SettingsPage';
+import { getApiUrl, getApiHeaders, describeConnectionError } from './api';
 
 const KNOWN_ROUTES = ['/', '/login', '/signup', '/plans', '/settings'];
 
@@ -41,6 +42,48 @@ function generateChatTitle(promptText) {
   return words.slice(0, 3).join(' ');
 }
 
+function buildPathFromTree(nodesMap, leafId) {
+  if (!nodesMap || !leafId) return [];
+  const path = [];
+  let currentId = leafId;
+  const visited = new Set();
+  while (currentId && nodesMap[currentId] && !visited.has(currentId)) {
+    visited.add(currentId);
+    path.unshift(nodesMap[currentId]);
+    currentId = nodesMap[currentId].parentId;
+  }
+  return path;
+}
+
+function sanitizeFilename(title) {
+  const clean = (title || 'raiz-chat')
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return clean || 'raiz-chat';
+}
+
+function formatChatAsPlainText(title, messages) {
+  const header = [
+    'RAIZ-GPT Chat Export',
+    `Title: ${title || 'Conversation'}`,
+    `Exported: ${new Date().toLocaleString()}`,
+    '='.repeat(40)
+  ].join('\n');
+
+  const body = messages
+    .map((msg) => {
+      const speaker = msg.role === 'user'
+        ? 'You'
+        : `RAIZ${msg.timeTaken ? ` (${msg.timeTaken})` : ''}`;
+      return `${speaker}:\n${msg.content || ''}`;
+    })
+    .join(`\n\n${'-'.repeat(40)}\n\n`);
+
+  return `${header}\n\n${body}\n`;
+}
+
 function formatDuration(ms) {
   const totalSeconds = ms / 1000;
   if (totalSeconds < 60) return `${totalSeconds.toFixed(1)}s`;
@@ -57,7 +100,9 @@ function App() {
   const [route, setRoute] = useState(() => resolveRoute(window.location.pathname));
   const [user, setUser] = useState(getStoredUser);
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 768 : true
+  );
   const profileMenuRef = useRef(null);
   
   // Persistent Chats & Tree Structure: { id: { id, role, content, parentId, childrenIds, timeTaken } }
@@ -81,9 +126,15 @@ function App() {
   const [isListening, setIsListening] = useState(false);
   const [speechError, setSpeechError] = useState('');
   
-  // Inline Editing
+  // Inline Editing & Chat Rename/Export
   const [editingNodeId, setEditingNodeId] = useState(null);
   const [editText, setEditText] = useState('');
+  const [renamingChatId, setRenamingChatId] = useState(null);
+  const [renameText, setRenameText] = useState('');
+  const [savingRenameId, setSavingRenameId] = useState(null);
+  const [exportingChatId, setExportingChatId] = useState(null);
+  const [openChatMenu, setOpenChatMenu] = useState(null);
+  const renameInputRef = useRef(null);
   
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
@@ -222,6 +273,39 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (renamingChatId && renameInputRef.current) {
+      renameInputRef.current.focus();
+      renameInputRef.current.select();
+    }
+  }, [renamingChatId]);
+
+  useEffect(() => {
+    if (!openChatMenu) return;
+
+    const handleOutside = (e) => {
+      if (e.target.closest('.history-menu-popover') || e.target.closest('.history-menu-trigger')) {
+        return;
+      }
+      setOpenChatMenu(null);
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') {
+        setOpenChatMenu(null);
+      }
+    };
+    const handleClose = () => setOpenChatMenu(null);
+
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    window.addEventListener('resize', handleClose);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+      window.removeEventListener('resize', handleClose);
+    };
+  }, [openChatMenu]);
+
+  useEffect(() => {
     if (!isProfileMenuOpen) return;
 
     const handleOutside = (e) => {
@@ -259,7 +343,7 @@ function App() {
       return;
     }
 
-    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    const apiUrl = getApiUrl();
     try {
       const res = await axios.get(`${apiUrl}/chats`, { headers });
       if (Array.isArray(res.data?.chats)) {
@@ -274,7 +358,7 @@ function App() {
     const token = localStorage.getItem('raiz_token');
     if (!token) return;
 
-    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    const apiUrl = getApiUrl();
     axios
       .get(`${apiUrl}/auth/me`, {
         headers: {
@@ -307,6 +391,10 @@ function App() {
 
   const navigate = (nextPath) => {
     setIsProfileMenuOpen(false);
+    setOpenChatMenu(null);
+    if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+      setIsSidebarOpen(false);
+    }
     if (isListening || shouldListenRef.current) {
       stopListening();
     }
@@ -321,7 +409,43 @@ function App() {
     setUser(updatedUser);
   };
 
+  const sendServerCancel = (payload) => {
+    const apiUrl = getApiUrl();
+    const headers = getAuthHeaders() || {};
+    axios
+      .post(`${apiUrl}/chat/cancel`, payload, {
+        headers: { ...headers, 'ngrok-skip-browser-warning': '69420' }
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      if (Object.keys(activeGenerationsRef.current).length === 0) return;
+      const apiUrl = getApiUrl();
+      const token = localStorage.getItem('raiz_token');
+      const headers = {
+        'Content-Type': 'application/json',
+        'ngrok-skip-browser-warning': '69420',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      };
+      try {
+        fetch(`${apiUrl}/chat/cancel`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ all: true }),
+          keepalive: true
+        });
+      } catch {
+        // Ignore unload errors
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, []);
+
   const abortAllGenerations = () => {
+    const hasActive = Object.keys(activeGenerationsRef.current).length > 0;
     Object.values(activeGenerationsRef.current).forEach((entry) => {
       try {
         entry.abortController?.abort();
@@ -331,6 +455,9 @@ function App() {
     });
     activeGenerationsRef.current = {};
     setActiveGenerations({});
+    if (hasActive) {
+      sendServerCancel({ all: true });
+    }
   };
 
   const setChatStatus = (chatKey, status) => {
@@ -401,6 +528,9 @@ function App() {
 
   const handleCancel = (chatKey = currentChatKey) => {
     const entry = activeGenerationsRef.current[chatKey];
+    if (entry?.requestId) {
+      sendServerCancel({ requestId: entry.requestId });
+    }
     if (entry?.abortController) {
       entry.abortController.abort();
     }
@@ -420,7 +550,11 @@ function App() {
   const isEmpty = currentPath.length === 0;
 
   const toggleTheme = () => setTheme(prev => prev === 'dark' ? 'light' : 'dark');
-  const toggleSidebar = () => setIsSidebarOpen(prev => !prev);
+  const toggleSidebar = () => {
+    setOpenChatMenu(null);
+    setIsProfileMenuOpen(false);
+    setIsSidebarOpen(prev => !prev);
+  };
 
   const scrollToBottom = () => {
     if (!isEmpty) {
@@ -444,7 +578,7 @@ function App() {
     const headers = getAuthHeaders();
     if (!headers || !chatId) return null;
 
-    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    const apiUrl = getApiUrl();
     try {
       const res = await axios.put(`${apiUrl}/chats/${chatId}`, payload, { headers });
       if (res.data?.chat) {
@@ -531,7 +665,7 @@ function App() {
     setNodes(nextNodesAfterUser);
     setActiveLeafId(userMsgId);
 
-    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    const apiUrl = getApiUrl();
     const headers = getAuthHeaders();
     const isBrandNewChat = !activeChatIdRef.current;
     const chatTitle = isBrandNewChat ? generateChatTitle(textToSend) : null;
@@ -588,10 +722,11 @@ function App() {
     };
 
     const controller = new AbortController();
+    const requestId = `${targetChatKey}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const existingChatObj = chats.find((c) => c.id === targetChatKey);
     const activeTitle = chatTitle || existingChatObj?.title || guestChatTitle || 'Active chat';
     setChatStatus(targetChatKey, null);
-    setChatGenerating(targetChatKey, { abortController: controller, title: activeTitle });
+    setChatGenerating(targetChatKey, { abortController: controller, title: activeTitle, requestId });
 
     const startTime = Date.now();
     const requestHeaders = {
@@ -602,7 +737,7 @@ function App() {
     try {
       const response = await axios.post(
         `${apiUrl}/chat`,
-        { instruction: textToSend },
+        { instruction: textToSend, requestId },
         { headers: requestHeaders, signal: controller.signal }
       );
       
@@ -661,7 +796,7 @@ function App() {
         role: 'ai',
         content: isCancelled
           ? 'Generation cancelled.'
-          : `Error: ${error.response?.data?.error || 'Could not connect to the backend server.'}`,
+          : `Error: ${describeConnectionError(error)}`,
         parentId: userMsgId,
         childrenIds: [],
         timeTaken: timeTaken
@@ -758,7 +893,7 @@ function App() {
     const headers = getAuthHeaders();
     if (!headers) return;
 
-    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    const apiUrl = getApiUrl();
     try {
       const res = await axios.get(`${apiUrl}/chats/${chatId}`, { headers });
       const loaded = res.data?.chat;
@@ -792,7 +927,7 @@ function App() {
     const headers = getAuthHeaders();
     if (!headers) return;
 
-    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+    const apiUrl = getApiUrl();
     try {
       await axios.delete(`${apiUrl}/chats/${chatId}`, { headers });
       delete chatTreesRef.current[chatId];
@@ -802,6 +937,156 @@ function App() {
       }
     } catch (err) {
       console.error('Error deleting chat:', err);
+    }
+  };
+
+  const handleToggleChatMenu = (e, { id, title, isGuest = false }) => {
+    e.stopPropagation();
+    if (openChatMenu?.id === id) {
+      setOpenChatMenu(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const menuWidth = 160;
+    const estimatedHeight = isGuest ? 96 : 138;
+    const openUp = rect.bottom + estimatedHeight + 12 > window.innerHeight;
+    const left = Math.max(12, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12));
+
+    setOpenChatMenu({
+      id,
+      title,
+      isGuest,
+      left,
+      top: rect.bottom + 6,
+      bottom: window.innerHeight - rect.top + 6,
+      openUp
+    });
+  };
+
+  const handleStartRename = (e, chatId, currentTitle) => {
+    if (e) e.stopPropagation();
+    setOpenChatMenu(null);
+    setRenamingChatId(chatId);
+    setRenameText(currentTitle || '');
+  };
+
+  const handleCancelRename = (e) => {
+    if (e) e.stopPropagation();
+    setRenamingChatId(null);
+    setRenameText('');
+  };
+
+  const handleCommitRename = async (chatId, originalTitle) => {
+    if (savingRenameId === chatId) return;
+    const trimmed = renameText.replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!trimmed || trimmed === originalTitle) {
+      setRenamingChatId(null);
+      setRenameText('');
+      return;
+    }
+
+    if (chatId === '__guest__') {
+      setGuestChatTitle(trimmed);
+      if (activeGenerationsRef.current.__guest__) {
+        activeGenerationsRef.current.__guest__.title = trimmed;
+      }
+      setRenamingChatId(null);
+      setRenameText('');
+      return;
+    }
+
+    const headers = getAuthHeaders();
+    if (!headers) {
+      setRenamingChatId(null);
+      setRenameText('');
+      return;
+    }
+
+    setSavingRenameId(chatId);
+    const apiUrl = getApiUrl();
+    try {
+      const res = await axios.patch(
+        `${apiUrl}/chats/${chatId}`,
+        { title: trimmed },
+        { headers }
+      );
+      const nextTitle = res.data?.chat?.title || trimmed;
+      setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, title: nextTitle } : c)));
+      if (activeGenerationsRef.current[chatId]) {
+        activeGenerationsRef.current[chatId].title = nextTitle;
+      }
+    } catch (err) {
+      console.error('Error renaming chat:', err);
+    } finally {
+      setSavingRenameId(null);
+      setRenamingChatId(null);
+      setRenameText('');
+    }
+  };
+
+  const triggerTextDownload = (title, content) => {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${sanitizeFilename(title)}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportChat = async (e, targetChatId = null) => {
+    if (e) e.stopPropagation();
+
+    const activeId = activeChatIdRef.current;
+    const isExportingCurrent =
+      targetChatId === null ||
+      targetChatId === '__guest__' ||
+      (activeId && targetChatId === activeId);
+
+    if (isExportingCurrent) {
+      if (currentPath.length === 0) return;
+      const activeTitle = activeId
+        ? (chats.find((c) => c.id === activeId)?.title || 'Conversation')
+        : (guestChatTitle || 'Current Conversation');
+      triggerTextDownload(activeTitle, formatChatAsPlainText(activeTitle, currentPath));
+      return;
+    }
+
+    const chatMeta = chats.find((c) => c.id === targetChatId);
+    const fallbackTitle = chatMeta?.title || 'Conversation';
+    const cached = chatTreesRef.current[targetChatId];
+    if (cached?.nodes && cached?.activeLeafId) {
+      const path = buildPathFromTree(cached.nodes, cached.activeLeafId);
+      if (path.length > 0) {
+        triggerTextDownload(fallbackTitle, formatChatAsPlainText(fallbackTitle, path));
+        return;
+      }
+    }
+
+    const headers = getAuthHeaders();
+    if (!headers) return;
+
+    setExportingChatId(targetChatId);
+    const apiUrl = getApiUrl();
+    try {
+      const res = await axios.get(`${apiUrl}/chats/${targetChatId}`, { headers });
+      const loaded = res.data?.chat;
+      if (!loaded) return;
+      const loadedNodes = loaded.nodes || {};
+      chatTreesRef.current[loaded.id] = {
+        nodes: loadedNodes,
+        activeLeafId: loaded.activeLeafId || null
+      };
+      const path = buildPathFromTree(loadedNodes, loaded.activeLeafId);
+      if (path.length === 0) return;
+      const chatTitle = loaded.title || fallbackTitle;
+      triggerTextDownload(chatTitle, formatChatAsPlainText(chatTitle, path));
+    } catch (err) {
+      console.error('Error exporting chat:', err);
+    } finally {
+      setExportingChatId(null);
     }
   };
 
@@ -861,11 +1146,13 @@ function App() {
     };
 
     const controller = new AbortController();
+    const requestId = `${targetChatKey}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const existingChatObj = chats.find((c) => c.id === targetChatKey);
     setChatStatus(targetChatKey, null);
     setChatGenerating(targetChatKey, {
       abortController: controller,
-      title: existingChatObj?.title || guestChatTitle || 'Active chat'
+      title: existingChatObj?.title || guestChatTitle || 'Active chat',
+      requestId
     });
     
     const startTime = Date.now();
@@ -903,10 +1190,10 @@ function App() {
     };
 
     try {
-      const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:7860';
+      const apiUrl = getApiUrl();
       const response = await axios.post(
         `${apiUrl}/chat`,
-        { instruction: trimmedEdit },
+        { instruction: trimmedEdit, requestId },
         {
           headers: { ...(headers || {}), "ngrok-skip-browser-warning": "69420" },
           signal: controller.signal
@@ -961,7 +1248,7 @@ function App() {
       const errorNode = {
         id: aiMsgId,
         role: 'ai',
-        content: isCancelled ? 'Generation cancelled.' : `Error: ${error.response?.data?.error || 'Could not connect to the backend server.'}`,
+        content: isCancelled ? 'Generation cancelled.' : `Error: ${describeConnectionError(error)}`,
         parentId: userMsgId,
         childrenIds: [],
         timeTaken: timeTaken
@@ -1070,12 +1357,13 @@ function App() {
           New chat
         </button>
         
-        <div className="history-list">
+        <div className="history-list" onScroll={() => openChatMenu && setOpenChatMenu(null)}>
           {user ? (
             chats.length > 0 ? (
               chats.map((chat) => {
                 const isSelected = activeChatId === chat.id;
                 const isRunning = Boolean(activeGenerations[chat.id]);
+                const isRenaming = renamingChatId === chat.id;
                 const awayStatus = !isSelected
                   ? (isRunning ? 'generating' : chatStatuses[chat.id] || null)
                   : null;
@@ -1083,8 +1371,10 @@ function App() {
                 return (
                   <div
                     key={chat.id}
-                    className={`history-item ${isSelected ? 'active' : ''} ${awayStatus ? `status-${awayStatus}` : ''}`}
-                    onClick={() => handleSelectChat(chat.id)}
+                    className={`history-item ${isSelected ? 'active' : ''} ${awayStatus ? `status-${awayStatus}` : ''} ${isRenaming ? 'is-renaming' : ''}`}
+                    onClick={() => {
+                      if (!isRenaming) handleSelectChat(chat.id);
+                    }}
                     title={chat.title}
                   >
                     {isRunning ? (
@@ -1096,16 +1386,71 @@ function App() {
                     ) : (
                       <MessageSquare size={16} />
                     )}
-                    <span className="history-title">{chat.title}</span>
-                    <button
-                      type="button"
-                      className="history-delete-btn"
-                      onClick={(e) => handleDeleteChat(e, chat.id)}
-                      title="Delete chat"
-                      aria-label={`Delete ${chat.title}`}
-                    >
-                      <Trash2 size={14} />
-                    </button>
+
+                    {isRenaming ? (
+                      <>
+                        <input
+                          ref={renameInputRef}
+                          type="text"
+                          className="history-rename-input"
+                          value={renameText}
+                          maxLength={80}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setRenameText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleCommitRename(chat.id, chat.title);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              handleCancelRename(e);
+                            }
+                          }}
+                          onBlur={() => handleCommitRename(chat.id, chat.title)}
+                          aria-label={`Rename ${chat.title}`}
+                        />
+                        <div className="history-actions visible">
+                          <button
+                            type="button"
+                            className="history-action-btn save"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCommitRename(chat.id, chat.title);
+                            }}
+                            title="Save name"
+                            aria-label="Save chat name"
+                          >
+                            <Check size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="history-action-btn"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={handleCancelRename}
+                            title="Cancel rename"
+                            aria-label="Cancel rename"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <span className="history-title">{chat.title}</span>
+                        <button
+                          type="button"
+                          className={`history-menu-trigger ${openChatMenu?.id === chat.id ? 'open' : ''}`}
+                          onClick={(e) => handleToggleChatMenu(e, { id: chat.id, title: chat.title })}
+                          title="Chat options"
+                          aria-label={`Options for ${chat.title}`}
+                          aria-expanded={openChatMenu?.id === chat.id}
+                          aria-haspopup="menu"
+                        >
+                          <MoreHorizontal size={16} />
+                        </button>
+                      </>
+                    )}
                   </div>
                 );
               })
@@ -1113,12 +1458,136 @@ function App() {
               <div className="history-empty">No saved chats yet</div>
             )
           ) : (
-            <div className={`history-item ${!isEmpty ? 'active' : ''}`}>
+            <div className={`history-item ${!isEmpty ? 'active' : ''} ${renamingChatId === '__guest__' ? 'is-renaming' : ''}`}>
               <MessageSquare size={16} />
-              <span className="history-title">{guestChatTitle || 'Current Conversation'}</span>
+              {renamingChatId === '__guest__' ? (
+                <>
+                  <input
+                    ref={renameInputRef}
+                    type="text"
+                    className="history-rename-input"
+                    value={renameText}
+                    maxLength={80}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setRenameText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleCommitRename('__guest__', guestChatTitle || 'Current Conversation');
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        handleCancelRename(e);
+                      }
+                    }}
+                    onBlur={() => handleCommitRename('__guest__', guestChatTitle || 'Current Conversation')}
+                    aria-label="Rename conversation"
+                  />
+                  <div className="history-actions visible">
+                    <button
+                      type="button"
+                      className="history-action-btn save"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleCommitRename('__guest__', guestChatTitle || 'Current Conversation');
+                      }}
+                      title="Save name"
+                      aria-label="Save conversation name"
+                    >
+                      <Check size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="history-action-btn"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={handleCancelRename}
+                      title="Cancel rename"
+                      aria-label="Cancel rename"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="history-title">{guestChatTitle || 'Current Conversation'}</span>
+                  {!isEmpty && (
+                    <button
+                      type="button"
+                      className={`history-menu-trigger ${openChatMenu?.id === '__guest__' ? 'open' : ''}`}
+                      onClick={(e) => handleToggleChatMenu(e, {
+                        id: '__guest__',
+                        title: guestChatTitle || 'Current Conversation',
+                        isGuest: true
+                      })}
+                      title="Chat options"
+                      aria-label="Options for current conversation"
+                      aria-expanded={openChatMenu?.id === '__guest__'}
+                      aria-haspopup="menu"
+                    >
+                      <MoreHorizontal size={16} />
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           )}
         </div>
+
+        {openChatMenu && (
+          <div
+            className="history-menu-popover"
+            role="menu"
+            style={{
+              left: `${openChatMenu.left}px`,
+              ...(openChatMenu.openUp
+                ? { bottom: `${openChatMenu.bottom}px` }
+                : { top: `${openChatMenu.top}px` })
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="history-menu-item"
+              onClick={(e) => handleStartRename(e, openChatMenu.id, openChatMenu.title)}
+            >
+              <Edit2 size={14} />
+              <span>Rename</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="history-menu-item"
+              disabled={exportingChatId === openChatMenu.id}
+              onClick={(e) => {
+                const targetId = openChatMenu.id;
+                setOpenChatMenu(null);
+                handleExportChat(e, targetId);
+              }}
+            >
+              <Download size={14} />
+              <span>{exportingChatId === openChatMenu.id ? 'Exporting...' : 'Export .txt'}</span>
+            </button>
+            {!openChatMenu.isGuest && (
+              <>
+                <div className="history-menu-divider" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="history-menu-item danger"
+                  onClick={(e) => {
+                    const targetId = openChatMenu.id;
+                    setOpenChatMenu(null);
+                    handleDeleteChat(e, targetId);
+                  }}
+                >
+                  <Trash2 size={14} />
+                  <span>Delete</span>
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
         <div className="sidebar-footer" ref={profileMenuRef}>
           {user ? (
@@ -1142,7 +1611,7 @@ function App() {
                     onClick={() => navigate('/plans')}
                   >
                     <Sparkles size={16} />
-                    <span>Upgrade plans</span>
+                    <span>{(user.plan || 'standard').toLowerCase() === 'max' ? 'Browse plans' : 'Upgrade plans'}</span>
                     <span className={`plan-pill compact plan-${(user.plan || 'standard').toLowerCase()}`}>
                       {formatPlanLabel(user.plan)}
                     </span>
@@ -1211,6 +1680,17 @@ function App() {
       <div className={`main-chat ${isEmpty ? 'is-empty' : ''}`}>
         <div className="header">
           <div className="header-right">
+            {!isEmpty && (
+              <button
+                type="button"
+                className="header-export-btn"
+                onClick={(e) => handleExportChat(e)}
+                title="Export chat as plain text (.txt)"
+              >
+                <Download size={16} />
+                <span>Export .txt</span>
+              </button>
+            )}
             <button className="theme-toggle" onClick={toggleTheme} title={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} mode`}>
               {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
             </button>
