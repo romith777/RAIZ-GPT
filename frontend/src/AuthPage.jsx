@@ -12,17 +12,13 @@ import {
   AlertCircle,
   Cpu,
   GitBranch,
-  Mic,
-  Link2
+  Mic
 } from 'lucide-react';
 import LogoBlack from './assets/RAIZ_W.png';
 import LogoWhite from './assets/RAIZ_B.png';
 import {
   getApiUrl,
   getApiHeaders,
-  setCustomApiUrl,
-  clearCustomApiUrl,
-  hasCustomApiUrl,
   describeConnectionError
 } from './api';
 
@@ -56,9 +52,6 @@ function AuthPage({
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [showServerConfig, setShowServerConfig] = useState(false);
-  const [serverUrlInput, setServerUrlInput] = useState(getApiUrl);
-  const [serverSavedMsg, setServerSavedMsg] = useState('');
 
   const strength = getPasswordStrength(password);
 
@@ -110,31 +103,10 @@ function AuthPage({
 
       onAuthSuccess(response.data.token, response.data.user);
     } catch (err) {
-      const serverMsg = err.response?.data?.error;
-      if (serverMsg) {
-        setError(serverMsg);
-      } else {
-        setError(describeConnectionError(err));
-        setShowServerConfig(true);
-      }
+      setError(describeConnectionError(err));
     } finally {
       setSubmitting(false);
     }
-  };
-
-  const handleSaveServerUrl = (e) => {
-    e.preventDefault();
-    const saved = setCustomApiUrl(serverUrlInput);
-    setServerUrlInput(saved);
-    setError('');
-    setServerSavedMsg(`Using backend: ${saved}`);
-  };
-
-  const handleResetServerUrl = () => {
-    const def = clearCustomApiUrl();
-    setServerUrlInput(def);
-    setError('');
-    setServerSavedMsg(`Reset to default: ${def}`);
   };
 
   return (
@@ -234,7 +206,7 @@ function AuthPage({
               <h2>{isSignup ? 'Create your account' : 'Welcome back'}</h2>
               <p>
                 {isSignup
-                  ? 'Set up your local RAIZ profile in seconds.'
+                  ? 'Set up your RAIZ profile in seconds.'
                   : 'Enter your email and password to continue.'}
               </p>
             </div>
@@ -375,41 +347,6 @@ function AuthPage({
                     Sign up
                   </button>
                 </span>
-              )}
-
-              <div className="auth-server-toggle">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setServerSavedMsg('');
-                    setShowServerConfig((prev) => !prev);
-                  }}
-                >
-                  <Link2 size={13} />
-                  <span>{showServerConfig ? 'Hide backend URL' : 'Backend server URL'}</span>
-                </button>
-              </div>
-
-              {showServerConfig && (
-                <form className="auth-server-box" onSubmit={handleSaveServerUrl}>
-                  <label htmlFor="auth-server-url">Colab / API URL</label>
-                  <div className="auth-server-row">
-                    <input
-                      id="auth-server-url"
-                      type="url"
-                      value={serverUrlInput}
-                      onChange={(e) => setServerUrlInput(e.target.value)}
-                      placeholder="https://your-id.ngrok-free.dev"
-                    />
-                    <button type="submit" className="auth-server-save-btn">Save</button>
-                    {hasCustomApiUrl() && (
-                      <button type="button" className="auth-server-reset-btn" onClick={handleResetServerUrl}>
-                        Reset
-                      </button>
-                    )}
-                  </div>
-                  {serverSavedMsg && <p className="auth-server-hint">{serverSavedMsg}</p>}
-                </form>
               )}
             </div>
           </div>

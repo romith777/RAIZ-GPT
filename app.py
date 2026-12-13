@@ -308,7 +308,7 @@ def signup():
         return jsonify({"error": "An account with this email already exists."}), 409
     except (PyMongoError, RuntimeError) as exc:
         print(f"MongoDB signup error: {exc}")
-        return jsonify({"error": "Database connection unavailable."}), 503
+        return jsonify({"error": "Service temporarily unavailable. Please try again later."}), 503
 
     token = create_token(user_id, email)
     return jsonify({
@@ -339,7 +339,7 @@ def login():
         user = users_col.find_one({"email": email})
     except (PyMongoError, RuntimeError) as exc:
         print(f"MongoDB login error: {exc}")
-        return jsonify({"error": "Database connection unavailable."}), 503
+        return jsonify({"error": "Service temporarily unavailable. Please try again later."}), 503
 
     if not user or not check_password_hash(user["password_hash"], password):
         return jsonify({"error": "Invalid email or password."}), 401
@@ -363,7 +363,7 @@ def me():
         user = users_col.find_one({"_id": obj_id}, {"password_hash": 0})
     except (PyMongoError, RuntimeError) as exc:
         print(f"MongoDB session error: {exc}")
-        return jsonify({"error": "Database connection unavailable."}), 503
+        return jsonify({"error": "Service temporarily unavailable. Please try again later."}), 503
 
     if not user:
         return jsonify({"error": "User not found."}), 404
@@ -409,7 +409,7 @@ def update_plan():
         user = users_col.find_one({"_id": obj_id}, {"password_hash": 0})
     except (PyMongoError, RuntimeError) as exc:
         print(f"MongoDB plan update error: {exc}")
-        return jsonify({"error": "Database connection unavailable."}), 503
+        return jsonify({"error": "Service temporarily unavailable. Please try again later."}), 503
 
     if not user:
         return jsonify({"error": "User not found."}), 404
@@ -434,7 +434,7 @@ def update_profile():
         user = users_col.find_one({"_id": obj_id}, {"password_hash": 0})
     except (PyMongoError, RuntimeError) as exc:
         print(f"MongoDB profile update error: {exc}")
-        return jsonify({"error": "Database connection unavailable."}), 503
+        return jsonify({"error": "Service temporarily unavailable. Please try again later."}), 503
 
     if not user:
         return jsonify({"error": "User not found."}), 404
@@ -480,7 +480,7 @@ def list_chats():
         chats = [serialize_chat_summary(doc) for doc in cursor]
     except (PyMongoError, RuntimeError) as exc:
         print(f"MongoDB list chats error: {exc}")
-        return jsonify({"error": "Database connection unavailable."}), 503
+        return jsonify({"error": "Service temporarily unavailable. Please try again later."}), 503
 
     return jsonify({"chats": chats})
 
@@ -512,7 +512,7 @@ def create_chat():
         doc["_id"] = result.inserted_id
     except (PyMongoError, RuntimeError) as exc:
         print(f"MongoDB create chat error: {exc}")
-        return jsonify({"error": "Database connection unavailable."}), 503
+        return jsonify({"error": "Service temporarily unavailable. Please try again later."}), 503
 
     return jsonify({"chat": serialize_chat_full(doc)}), 201
 
@@ -533,7 +533,7 @@ def get_chat(chat_id):
         doc = chats_col.find_one({"_id": chat_obj_id, "user_id": str(user_obj_id)})
     except (PyMongoError, RuntimeError) as exc:
         print(f"MongoDB get chat error: {exc}")
-        return jsonify({"error": "Database connection unavailable."}), 503
+        return jsonify({"error": "Service temporarily unavailable. Please try again later."}), 503
 
     if not doc:
         return jsonify({"error": "Chat not found."}), 404
@@ -573,7 +573,7 @@ def update_chat(chat_id):
         doc = chats_col.find_one({"_id": chat_obj_id, "user_id": str(user_obj_id)})
     except (PyMongoError, RuntimeError) as exc:
         print(f"MongoDB update chat error: {exc}")
-        return jsonify({"error": "Database connection unavailable."}), 503
+        return jsonify({"error": "Service temporarily unavailable. Please try again later."}), 503
 
     return jsonify({"chat": serialize_chat_full(doc)})
 
@@ -607,7 +607,7 @@ def rename_chat(chat_id):
         doc = chats_col.find_one({"_id": chat_obj_id, "user_id": str(user_obj_id)}, {"nodes": 0})
     except (PyMongoError, RuntimeError) as exc:
         print(f"MongoDB rename chat error: {exc}")
-        return jsonify({"error": "Database connection unavailable."}), 503
+        return jsonify({"error": "Service temporarily unavailable. Please try again later."}), 503
 
     return jsonify({"chat": serialize_chat_summary(doc)})
 
@@ -628,7 +628,7 @@ def delete_chat(chat_id):
         res = chats_col.delete_one({"_id": chat_obj_id, "user_id": str(user_obj_id)})
     except (PyMongoError, RuntimeError) as exc:
         print(f"MongoDB delete chat error: {exc}")
-        return jsonify({"error": "Database connection unavailable."}), 503
+        return jsonify({"error": "Service temporarily unavailable. Please try again later."}), 503
 
     if res.deleted_count == 0:
         return jsonify({"error": "Chat not found."}), 404
@@ -738,7 +738,8 @@ def chat():
             return jsonify({"cancelled": True, "response": ""})
         return jsonify({"response": response, "workerSlot": slot_id})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        print(f"Inference error: {e}")
+        return jsonify({"error": "Server error. Please try again later."}), 500
     finally:
         if model_pool is not None and slot_id is not None:
             model_pool.release(slot_id, worker_model)

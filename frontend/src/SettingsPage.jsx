@@ -10,16 +10,11 @@ import {
   AlertCircle,
   CheckCircle2,
   Calendar,
-  Clock,
-  Server
+  Clock
 } from 'lucide-react';
 import {
   getApiUrl,
-  getDefaultApiUrl,
   getApiHeaders,
-  setCustomApiUrl,
-  clearCustomApiUrl,
-  hasCustomApiUrl,
   describeConnectionError
 } from './api';
 
@@ -63,8 +58,6 @@ function SettingsPage({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
-  const [serverUrl, setServerUrl] = useState(getApiUrl);
-  const [testingServer, setTestingServer] = useState(false);
 
   const currentPlan = (user?.plan || 'standard').toLowerCase();
   const planLabel = currentPlan.charAt(0).toUpperCase() + currentPlan.slice(1);
@@ -119,32 +112,6 @@ function SettingsPage({
     } finally {
       setSaving(false);
     }
-  };
-
-  const handleSaveServerUrl = async (e) => {
-    e.preventDefault();
-    setError('');
-    setSavedMsg('');
-    const nextUrl = setCustomApiUrl(serverUrl);
-    setServerUrl(nextUrl);
-
-    setTestingServer(true);
-    try {
-      const res = await axios.get(`${nextUrl}/health`, { headers: getApiHeaders(), timeout: 8000 });
-      const readyText = res.data?.modelReady ? 'model ready' : 'server reachable';
-      setSavedMsg(`Connected to ${nextUrl} (${readyText}).`);
-    } catch (err) {
-      setError(describeConnectionError(err, nextUrl));
-    } finally {
-      setTestingServer(false);
-    }
-  };
-
-  const handleResetServerUrl = () => {
-    const def = clearCustomApiUrl();
-    setServerUrl(def);
-    setError('');
-    setSavedMsg(`Backend URL reset to ${def}.`);
   };
 
   return (
@@ -310,50 +277,6 @@ function SettingsPage({
                 Switch to {theme === 'dark' ? 'Light' : 'Dark'}
               </button>
             </div>
-          </section>
-
-          <section className="settings-card">
-            <div className="settings-card-head">
-              <Server size={18} />
-              <h2>Backend Server</h2>
-            </div>
-
-            <form className="settings-form" onSubmit={handleSaveServerUrl}>
-              <div className="auth-field">
-                <label htmlFor="settings-server-url">Colab / API URL</label>
-                <div className="auth-input-wrap settings-input-wrap">
-                  <input
-                    id="settings-server-url"
-                    type="url"
-                    value={serverUrl}
-                    onChange={(e) => setServerUrl(e.target.value)}
-                    placeholder="https://your-id.ngrok-free.dev"
-                  />
-                </div>
-                <p className="settings-muted">
-                  Default: {getDefaultApiUrl()}
-                </p>
-              </div>
-
-              <div className="settings-actions">
-                {hasCustomApiUrl() && (
-                  <button
-                    type="button"
-                    className="settings-secondary-btn"
-                    onClick={handleResetServerUrl}
-                  >
-                    Reset default
-                  </button>
-                )}
-                <button
-                  type="submit"
-                  className="settings-primary-btn"
-                  disabled={testingServer}
-                >
-                  {testingServer ? 'Testing...' : 'Save & test connection'}
-                </button>
-              </div>
-            </form>
           </section>
 
           {user && (

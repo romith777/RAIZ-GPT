@@ -1377,7 +1377,6 @@ body {
   .edit-textarea,
   .history-rename-input,
   .auth-input-wrap input,
-  .auth-server-row input,
   .settings-input-wrap input {
     font-size: 16px;
   }
@@ -1847,87 +1846,6 @@ body {
   cursor: pointer;
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-
-.auth-server-toggle {
-  margin-top: 0.75rem;
-}
-
-.auth-server-toggle button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-size: 0.8rem;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.auth-server-box {
-  margin-top: 0.75rem;
-  padding: 0.85rem;
-  border-radius: 14px;
-  background: var(--main-bg);
-  border: 1px solid var(--border-color);
-  text-align: left;
-}
-
-.auth-server-box label {
-  display: block;
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: 0.4rem;
-}
-
-.auth-server-row {
-  display: flex;
-  gap: 0.45rem;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.auth-server-row input {
-  flex: 1;
-  min-width: 160px;
-  background: var(--input-bg);
-  color: var(--text-primary);
-  border: 1px solid var(--input-border);
-  border-radius: 10px;
-  padding: 0.5rem 0.65rem;
-  font-family: inherit;
-  font-size: 0.85rem;
-  outline: none;
-}
-
-.auth-server-row input:focus {
-  border-color: var(--text-primary);
-}
-
-.auth-server-save-btn,
-.auth-server-reset-btn {
-  padding: 0.5rem 0.8rem !important;
-  border-radius: 10px;
-  font-size: 0.8rem !important;
-  text-decoration: none !important;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.auth-server-save-btn {
-  background: var(--text-primary) !important;
-  color: var(--main-bg) !important;
-}
-
-.auth-server-reset-btn {
-  border: 1px solid var(--border-color) !important;
-  color: var(--text-secondary) !important;
-}
-
-.auth-server-hint {
-  margin-top: 0.45rem;
-  font-size: 0.78rem;
-  color: #10a37f;
-  word-break: break-all;
 }
 
 @media (max-width: 900px) {
