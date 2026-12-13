@@ -151,5 +151,6 @@ def load_gpt2_params_from_tf_ckpt(ckpt_path, settings):
 
     return params
 
-settings, params = download_and_load_gpt2("355M", "./gpt2")
-print(settings)
+if __name__ == "__main__":
+    settings, params = download_and_load_gpt2("355M", "./gpt2")
+    print(settings)

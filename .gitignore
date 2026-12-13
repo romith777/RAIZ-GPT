@@ -1,5 +1,11 @@
-# Environment variables
+# Environment variables & local secrets
 .env
+.raiz_secret
+
+# Python virtual environment & local DBs
+.venv/
+venv/
+*.db
 
 # Ignore heavy model weights (GitHub blocks files > 100MB)
 *.pth

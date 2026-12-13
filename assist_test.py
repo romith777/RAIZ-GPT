@@ -58,7 +58,7 @@ def get_response(model, instruction, input_text, tokenizer, device, config):
         "output": "" # empty since we want the model to generate it
     }
     
-    formatted_input = format_input(entry)
+    formatted_input = format_input(entry) + "\n\n### Response:\n"
     
     idx = text_to_token_ids(formatted_input, tokenizer).to(device)
     
@@ -68,8 +68,8 @@ def get_response(model, instruction, input_text, tokenizer, device, config):
         max_new_tokens=100, # Increased max_new_tokens for longer responses
         context_size=config["context_length"],
         eos_id=50256,
-        temperature=0.7,    # Add some randomness for more natural text
-        top_k=50
+        temperature=0.2,    # Low temperature reduces off-topic drift on 355M
+        top_k=20
     )
     
     generated_text = token_ids_to_text(token_ids, tokenizer)
